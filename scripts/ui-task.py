@@ -5,7 +5,12 @@ The one-click entrypoint for `ibkr-trader ui`, shaped like `report-task.py` so a
 devkit workspace task can dispatch to it. What it adds over the bare command is what a
 terminal user does by hand once and a task must do every time:
 
-  - **`npm ci`** when `frontend/node_modules` is missing (a fresh worktree has none).
+  - **`npm ci`** when `frontend/node_modules` is missing (a fresh worktree has none), or
+    was installed by another Node or from another `package-lock.json`. npm picks
+    platform-native optional deps at install time: a tree installed under Node 18 lacked
+    rolldown's binding, so the build died under the Node 26 devkit switched to
+    (2026-11-27) on every wake. A stamp in `node_modules` after each `npm ci` records the
+    Node version and the lockfile's hash; anything unreadable counts as stale.
   - **`npm run build`** when `frontend/dist/index.html` is missing or older than any
     frontend source, so the page served is the code on disk, never a stale bundle.
   - **The `[ui]` extra**, via `uv run --extra ui`, which adds fastapi/uvicorn and leaves
@@ -33,6 +38,8 @@ only `log-wrap.py`. So this script hands its own parent's PID to the server as
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -52,6 +59,10 @@ BUILD_INPUTS = (
     "tsconfig.json",
     "vite.config.ts",
 )
+
+# Written by this script after a successful `npm ci`, which deletes it with the old tree.
+INSTALL_STAMP = Path("node_modules") / ".ui-task-install.json"
+NPM_CI_ARGS = ("ci", "--no-fund", "--no-audit")
 
 
 def python_exe(root: Path = REPO_ROOT) -> str:
@@ -79,11 +90,80 @@ def needs_build(frontend: Path) -> bool:
     return any(path.stat().st_mtime > stamp for path in build_inputs(frontend))
 
 
-def npm_steps(frontend: Path, npm: str) -> list[list[str]]:
-    """The npm commands to run before serving, in order; empty when `dist/` is current."""
-    steps = []
+def lock_hash(frontend: Path) -> str | None:
+    """sha256 of `package-lock.json`, or None when it cannot be read."""
+    try:
+        return hashlib.sha256((frontend / "package-lock.json").read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def install_stamp(frontend: Path, node_version: str | None) -> dict[str, str] | None:
+    """What a stamp written now would hold; None when any part of it is unknown."""
+    lock = lock_hash(frontend)
+    if not node_version or lock is None:
+        return None
+    return {"node": node_version, "lock_sha256": lock}
+
+
+def read_stamp(frontend: Path) -> object:
+    """The stamp `npm ci` last left, or None when it is missing or unparseable."""
+    try:
+        return json.loads((frontend / INSTALL_STAMP).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def write_stamp(frontend: Path, node_version: str | None) -> bool:
+    """Record the install `npm ci` just made; False (and no stamp) if a part is unknown."""
+    stamp = install_stamp(frontend, node_version)
+    if stamp is None:
+        return False
+    (frontend / INSTALL_STAMP).write_text(json.dumps(stamp), encoding="utf-8")
+    return True
+
+
+def needs_install(frontend: Path, node_version: str | None) -> bool:
+    """True unless `node_modules` was installed by `node_version` from this lockfile."""
     if not (frontend / "node_modules").is_dir():
-        steps.append([npm, "ci", "--no-fund", "--no-audit"])
+        return True
+    current = install_stamp(frontend, node_version)
+    return current is None or read_stamp(frontend) != current
+
+
+def node_for(npm: str) -> str | None:
+    """The `node` that `npm` runs under: the one beside it, as Windows' `npm.cmd` picks
+    first, else PATH's, as `npm.cmd`'s fallback and POSIX's `#!/usr/bin/env node` do."""
+    here = Path(npm).parent
+    for name in ("node.exe", "node"):
+        if (here / name).is_file():
+            return str(here / name)
+    return shutil.which("node")
+
+
+def node_version(npm: str) -> str | None:
+    """`node --version` of the node `npm` resolves to; None when it cannot be run."""
+    node = node_for(npm)
+    if node is None:
+        return None
+    try:
+        out = subprocess.run(
+            [node, "--version"], capture_output=True, text=True, check=False, timeout=30
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return out.stdout.strip() or None
+
+
+def npm_steps(frontend: Path, npm: str, node_version: str | None) -> list[list[str]]:
+    """The npm commands to run before serving, in order; empty when `dist/` is current.
+
+    A reinstall always rebuilds too: `dist/` came from the tree it replaced."""
+    steps = []
+    if needs_install(frontend, node_version):
+        steps.append([npm, *NPM_CI_ARGS])
     if steps or needs_build(frontend):
         steps.append([npm, "run", "build"])
     return steps
@@ -150,7 +230,8 @@ def main(argv: list[str] | None = None) -> int:
     # Read first: once a slow npm build has run, the launcher may already be gone.
     launcher = os.getppid()
     npm = shutil.which("npm")
-    steps = npm_steps(FRONTEND, npm or "npm")
+    node = node_version(npm) if npm else None
+    steps = npm_steps(FRONTEND, npm or "npm", node)
     if steps and npm is None:
         print("[ui] npm is not on PATH; install Node 24+ to build frontend/", flush=True)
         return 1
@@ -159,6 +240,12 @@ def main(argv: list[str] | None = None) -> int:
         code = subprocess.run(step, cwd=FRONTEND, check=False).returncode
         if code:
             return code
+        if tuple(step[1:]) == NPM_CI_ARGS and not write_stamp(FRONTEND, node):
+            print(
+                "[ui] could not read node's version or package-lock.json; "
+                "the next run reinstalls",
+                flush=True,
+            )
     url = database_url()
     if database_is_local(url):
         start_db(shutil.which("docker"))
