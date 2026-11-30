@@ -713,14 +713,19 @@ def test_report_main_serves_mlflow_for_models_without_running_the_cli(monkeypatc
 # --- ui-task.py ---------------------------------------------------------------------------
 
 
+NODE = "v26.0.0"
+
+
 def _frontend(tmp_path: Path, *, installed: bool, built_at: float | None, source_at: float):
+    """A frontend tree; `installed` means a `node_modules` stamped by `npm ci` under NODE."""
     frontend = tmp_path / "frontend"
     (frontend / "src").mkdir(parents=True)
-    source = frontend / "src" / "App.tsx"
-    source.write_text("")
-    os.utime(source, (source_at, source_at))
+    for source in (frontend / "src" / "App.tsx", frontend / "package-lock.json"):
+        source.write_text("{}")
+        os.utime(source, (source_at, source_at))
     if installed:
         (frontend / "node_modules").mkdir()
+        assert load_script("ui-task.py").write_stamp(frontend, NODE)
     if built_at is not None:
         (frontend / "dist").mkdir()
         index = frontend / "dist" / "index.html"
@@ -733,7 +738,7 @@ def test_ui_installs_and_builds_a_fresh_checkout(tmp_path):
     script = load_script("ui-task.py")
     frontend = _frontend(tmp_path, installed=False, built_at=None, source_at=1_000)
 
-    assert script.npm_steps(frontend, "npm") == [
+    assert script.npm_steps(frontend, "npm", NODE) == [
         ["npm", "ci", "--no-fund", "--no-audit"],
         ["npm", "run", "build"],
     ]
@@ -744,8 +749,129 @@ def test_ui_rebuilds_only_when_a_source_is_newer_than_the_bundle(tmp_path):
     stale = _frontend(tmp_path / "a", installed=True, built_at=1_000, source_at=2_000)
     current = _frontend(tmp_path / "b", installed=True, built_at=2_000, source_at=1_000)
 
-    assert script.npm_steps(stale, "npm") == [["npm", "run", "build"]]
-    assert script.npm_steps(current, "npm") == []
+    assert script.npm_steps(stale, "npm", NODE) == [["npm", "run", "build"]]
+    assert script.npm_steps(current, "npm", NODE) == []
+
+
+REINSTALL = [["npm", "ci", "--no-fund", "--no-audit"], ["npm", "run", "build"]]
+
+
+def test_ui_keeps_an_install_whose_stamp_matches(tmp_path):
+    script = load_script("ui-task.py")
+    frontend = _frontend(tmp_path, installed=True, built_at=2_000, source_at=1_000)
+
+    assert not script.needs_install(frontend, NODE)
+    assert script.npm_steps(frontend, "npm", NODE) == []
+
+
+def test_ui_reinstalls_node_modules_left_without_a_stamp(tmp_path):
+    """A tree from before the stamp, or a hand-run `npm install`: who made it is unknown."""
+    script = load_script("ui-task.py")
+    frontend = _frontend(tmp_path, installed=True, built_at=2_000, source_at=1_000)
+    (frontend / script.INSTALL_STAMP).unlink()
+
+    assert script.npm_steps(frontend, "npm", NODE) == REINSTALL
+
+
+def test_ui_reinstalls_under_a_different_node_and_rebuilds_a_current_bundle(tmp_path):
+    """2026-11-27: installed under Node 18.15, built under Node 26, rolldown's native
+    binding was never installed. The bundle is current, and is rebuilt anyway."""
+    script = load_script("ui-task.py")
+    frontend = _frontend(tmp_path, installed=True, built_at=2_000, source_at=1_000)
+
+    assert script.npm_steps(frontend, "npm", "v18.15.0") == REINSTALL
+
+
+def test_ui_reinstalls_after_the_lockfile_changes(tmp_path):
+    script = load_script("ui-task.py")
+    frontend = _frontend(tmp_path, installed=True, built_at=2_000, source_at=1_000)
+    lock = frontend / "package-lock.json"
+    lock.write_text('{"lockfileVersion": 3}')
+    os.utime(lock, (1_000, 1_000))  # same mtime: the hash, not the clock, decides
+
+    assert script.npm_steps(frontend, "npm", NODE) == REINSTALL
+
+
+@pytest.mark.parametrize("stamp", ["not json {", None])
+def test_ui_reinstalls_when_the_stamp_cannot_be_read(tmp_path, stamp):
+    script = load_script("ui-task.py")
+    frontend = _frontend(tmp_path, installed=True, built_at=2_000, source_at=1_000)
+    path = frontend / script.INSTALL_STAMP
+    path.unlink()
+    if stamp is None:
+        path.mkdir()  # exists, but read_text raises
+    else:
+        path.write_text(stamp)
+
+    assert script.npm_steps(frontend, "npm", NODE) == REINSTALL
+
+
+def test_ui_reinstalls_when_the_node_version_or_lockfile_is_unknown(tmp_path):
+    script = load_script("ui-task.py")
+    frontend = _frontend(tmp_path, installed=True, built_at=2_000, source_at=1_000)
+
+    assert script.npm_steps(frontend, "npm", None) == REINSTALL
+    (frontend / "package-lock.json").unlink()
+    assert script.npm_steps(frontend, "npm", NODE) == REINSTALL
+    assert script.write_stamp(frontend, NODE) is False
+
+
+def test_ui_reads_the_node_beside_npm_before_paths(tmp_path, monkeypatch):
+    """Windows' npm.cmd runs the node.exe in its own folder when there is one."""
+    script = load_script("ui-task.py")
+    (tmp_path / "node.exe").write_text("")
+    monkeypatch.setattr(script.shutil, "which", lambda _name: "C:/elsewhere/node.exe")
+
+    assert script.node_for(str(tmp_path / "npm.cmd")) == str(tmp_path / "node.exe")
+    assert script.node_for(str(tmp_path / "sub" / "npm")) == "C:/elsewhere/node.exe"
+
+
+def test_ui_node_version_is_none_when_node_cannot_answer(tmp_path, monkeypatch):
+    script = load_script("ui-task.py")
+    monkeypatch.setattr(script.shutil, "which", lambda _name: "node")
+    answers = iter(
+        [
+            SimpleNamespace(returncode=0, stdout="v26.0.0\n"),
+            SimpleNamespace(returncode=1, stdout=""),
+        ]
+    )
+    monkeypatch.setattr(script.subprocess, "run", lambda *_a, **_kw: next(answers))
+
+    assert script.node_version(str(tmp_path / "npm")) == "v26.0.0"
+    assert script.node_version(str(tmp_path / "npm")) is None
+
+    def missing(*_a, **_kw):
+        raise FileNotFoundError("node")
+
+    monkeypatch.setattr(script.subprocess, "run", missing)
+    assert script.node_version(str(tmp_path / "npm")) is None
+    monkeypatch.setattr(script.shutil, "which", lambda _name: None)
+    assert script.node_version(str(tmp_path / "npm")) is None
+
+
+def test_ui_main_stamps_node_modules_after_a_successful_ci(monkeypatch, tmp_path):
+    script = _ui_script(monkeypatch)
+    frontend = _frontend(tmp_path, installed=False, built_at=None, source_at=1)
+    monkeypatch.setattr(script, "FRONTEND", frontend)
+    monkeypatch.setattr(script.shutil, "which", lambda name: name)
+    monkeypatch.setattr(script, "database_url", lambda: "")
+
+    def run(argv, **_kw):
+        if argv[1:2] == ["ci"]:
+            (frontend / "node_modules").mkdir()
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(script.subprocess, "run", run)
+
+    assert script.main(["--no-open"]) == 0
+    assert not script.needs_install(frontend, NODE)
+
+
+def _ui_script(monkeypatch):
+    """ui-task.py with `node --version` answering NODE, so `main` spawns no real node."""
+    script = load_script("ui-task.py")
+    monkeypatch.setattr(script, "node_version", lambda _npm: NODE)
+    return script
 
 
 def test_ui_build_inputs_are_the_sources_and_the_build_config(tmp_path):
@@ -756,7 +882,7 @@ def test_ui_build_inputs_are_the_sources_and_the_build_config(tmp_path):
 
     names = {p.name for p in script.build_inputs(frontend)}
 
-    assert names == {"App.tsx", "package.json"}
+    assert names == {"App.tsx", "package.json", "package-lock.json"}
 
 
 def test_ui_falls_back_to_the_running_interpreter_without_uv_or_a_venv(tmp_path):
@@ -801,7 +927,7 @@ def test_ui_serves_through_uv_tied_to_its_launcher_and_passes_options():
 def test_ui_main_hands_the_server_its_own_parent_pid(monkeypatch, tmp_path):
     """Under the workspace task that parent is log-wrap.py, the process a terminal close
     actually kills; the server watches it because nothing else would stop it."""
-    script = load_script("ui-task.py")
+    script = _ui_script(monkeypatch)
     monkeypatch.setattr(
         script, "FRONTEND", _frontend(tmp_path, installed=True, built_at=2, source_at=1)
     )
@@ -822,7 +948,7 @@ def test_ui_main_hands_the_server_its_own_parent_pid(monkeypatch, tmp_path):
 
 def test_ui_starts_the_database_before_serving(monkeypatch, tmp_path):
     """One click has to be enough: with `db` stopped the page is nothing but 503s."""
-    script = load_script("ui-task.py")
+    script = _ui_script(monkeypatch)
     monkeypatch.setattr(
         script, "FRONTEND", _frontend(tmp_path, installed=True, built_at=2, source_at=1)
     )
@@ -844,7 +970,7 @@ def test_ui_starts_the_database_before_serving(monkeypatch, tmp_path):
 def test_ui_still_serves_without_a_database_and_says_so(monkeypatch, tmp_path, capsys, which):
     """No docker on PATH, or a compose that failed: the reports still work, so serve, and
     leave the reason in the terminal instead of a page of 503s to puzzle over."""
-    script = load_script("ui-task.py")
+    script = _ui_script(monkeypatch)
     monkeypatch.setattr(
         script, "FRONTEND", _frontend(tmp_path, installed=True, built_at=2, source_at=1)
     )
@@ -868,7 +994,7 @@ def test_ui_leaves_the_local_database_alone_when_the_url_points_elsewhere(
 ):
     """A research PC reads the collector PC's database over the tailnet; starting its own
     768 MB container would serve nothing and cost the RAM the desktop is short of."""
-    script = load_script("ui-task.py")
+    script = _ui_script(monkeypatch)
     monkeypatch.setattr(
         script, "FRONTEND", _frontend(tmp_path, installed=True, built_at=2, source_at=1)
     )
@@ -955,7 +1081,7 @@ def test_start_db_names_the_exit_code_when_compose_fails(monkeypatch, tmp_path, 
 
 
 def test_ui_stops_before_serving_when_the_build_fails(monkeypatch, tmp_path):
-    script = load_script("ui-task.py")
+    script = _ui_script(monkeypatch)
     monkeypatch.setattr(
         script, "FRONTEND", _frontend(tmp_path, installed=True, built_at=None, source_at=1)
     )
