@@ -13,6 +13,7 @@ entrypoints, snake_case for anything imported as a module (`ingest_fmp_tickers`,
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import os
 import socket
@@ -814,6 +815,36 @@ def test_ui_reinstalls_when_the_node_version_or_lockfile_is_unknown(tmp_path):
     (frontend / "package-lock.json").unlink()
     assert script.npm_steps(frontend, "npm", NODE) == REINSTALL
     assert script.write_stamp(frontend, NODE) is False
+
+
+def test_ui_lock_hash_is_the_lockfile_sha256_or_none(tmp_path):
+    script = load_script("ui-task.py")
+    (tmp_path / "package-lock.json").write_bytes(b"{}")
+
+    assert script.lock_hash(tmp_path) == hashlib.sha256(b"{}").hexdigest()
+    (tmp_path / "package-lock.json").unlink()
+    assert script.lock_hash(tmp_path) is None
+
+
+def test_ui_install_stamp_holds_node_and_lock_or_nothing(tmp_path):
+    script = load_script("ui-task.py")
+    (tmp_path / "package-lock.json").write_bytes(b"{}")
+
+    assert script.install_stamp(tmp_path, NODE) == {
+        "node": NODE,
+        "lock_sha256": hashlib.sha256(b"{}").hexdigest(),
+    }
+    assert script.install_stamp(tmp_path, None) is None
+    assert script.install_stamp(tmp_path, "") is None
+
+
+def test_ui_read_stamp_returns_what_write_stamp_left(tmp_path):
+    script = load_script("ui-task.py")
+    frontend = _frontend(tmp_path, installed=True, built_at=None, source_at=1_000)
+
+    assert script.read_stamp(frontend) == script.install_stamp(frontend, NODE)
+    (frontend / script.INSTALL_STAMP).unlink()
+    assert script.read_stamp(frontend) is None
 
 
 def test_ui_reads_the_node_beside_npm_before_paths(tmp_path, monkeypatch):
