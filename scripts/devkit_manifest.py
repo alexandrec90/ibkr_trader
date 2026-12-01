@@ -35,6 +35,9 @@ from __future__ import annotations
 MANIFEST: tuple[str, ...] = (
     # Test plumbing: the load_module() loader every vendored test imports.
     "scripts/hooks/tests/conftest.py",
+    # ...and its proof that one pytest over a project's `tests/` and this tree still
+    # binds each tree's bare `from conftest import` to its own conftest.
+    "scripts/hooks/tests/test_conftest_isolation.py",
     # Repo-shape contract: the vendored scripts' unvendored dependencies exist, and
     # the manifest that selects them is spelled right. No script of its own -- it
     # asserts against whatever the consuming repo already has.
@@ -117,10 +120,9 @@ MANIFEST: tuple[str, ...] = (
     "scripts/hooks/tests/test_harness_events.py",
     "scripts/hooks/report-harness-defect.py",
     "scripts/hooks/tests/test_report_harness_defect.py",
-    # The task-layer failure artifact. Vendored rather than templated because nothing
-    # in it varies: it resolves `logs/` from the cwd the task set, and the task label
-    # it is given names the file. `notify-wrap.py` is its sibling and stays a template
-    # only because it already was -- the two compose, one per concern.
+    # The dispatched-job failure artifact. Vendored rather than templated because nothing
+    # in it varies: it resolves `logs/` from the cwd it is started in, and the label it
+    # is given names the file.
     "scripts/log-wrap.py",
     "scripts/hooks/tests/test_log_wrap.py",
     # Branch lifecycle: default-branch auto-detected (detect_default_branch), so
@@ -171,10 +173,6 @@ MANIFEST: tuple[str, ...] = (
     # devkit's nightly `devkit-local-e2e` job runs in every checkout. Path-scoped to test
     # files, so it costs the always-loaded tier nothing.
     ".claude/rules/local-e2e.md",
-    # What a script a VS Code task runs starts as. Path-scoped to `scripts/` for the same
-    # reason: `engineering.md` has no room for it (`hot-budget.py`), and a template's
-    # `CLAUDE.md` reaches only a project generated after the fix.
-    ".claude/rules/task-scripts.md",
     # The policy's reference half, and a fixer session's own instructions. Vendored as
     # pointer targets: the rules above cite both. Both sit *outside* `.claude/rules/`,
     # where every `.md` is loaded into every session -- which neither may be.
@@ -265,7 +263,7 @@ MANIFEST: tuple[str, ...] = (
     # is exactly the kind of thing `templates/` is for. It is rendered from
     # `templates/core/dot-github/actions/setup-python-env/action.yml`, which is a
     # byte-identical copy of devkit's own -- `test_setup_action_template_matches_devkits`
-    # holds the two together the way `notify.py` is held to its template.
+    # holds the two together.
     ".github/workflows/dependabot-automerge.yml",
     # The scheduled-failure reporter qualifies on the same test: it watches a workflow
     # titled `Nightly` (required of every project by the contract test below, exactly as
@@ -319,6 +317,10 @@ _RETIRED_CLAUDE_PATHS: tuple[str, ...] = (
     ".claude/skills/test-skill/write-artifacts.py",
     ".claude/skills/state-tools/state-engine.py",
     ".claude/skills/state-tools/README.md",
+    # What a script a VS Code task ran could rely on. VS Code is retired and no task
+    # dispatches through it; what a dispatched script still needs is in the generated
+    # `CLAUDE.md`'s "Scripts devkit dispatches".
+    ".claude/rules/task-scripts.md",
 )
 _RETIRED_HARNESS_PATHS: tuple[str, ...] = (
     "scripts/hooks/branch-per-task.py",
