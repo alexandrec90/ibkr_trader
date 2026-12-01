@@ -8,6 +8,7 @@ import importlib.util
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -19,6 +20,7 @@ from ibkr_trader.web.tasks import (
     Param,
     TaskBusy,
     TaskError,
+    TaskRun,
     TaskRunner,
     TaskSpec,
 )
@@ -161,16 +163,19 @@ COMMANDS_NOT_IN_CATALOG = {
 
 
 def _cli_commands() -> set[str]:
-    import click
     import typer
 
     from ibkr_trader.cli import app
 
     found: set[str] = set()
 
-    def walk(command: click.Command, prefix: str) -> None:
-        if isinstance(command, click.Group):
-            for name, sub in command.commands.items():
+    def walk(command: Any, prefix: str) -> None:
+        # Read as a group by its `commands`, not `isinstance(click.Group)`: typer 0.27
+        # carries its own click, whose groups are no `click.Group`, so the whole tree
+        # read as one command named "".
+        subcommands = getattr(command, "commands", None)
+        if isinstance(subcommands, dict):
+            for name, sub in subcommands.items():
                 walk(sub, f"{prefix} {name}".strip())
         else:
             found.add(prefix)
@@ -181,9 +186,7 @@ def _cli_commands() -> set[str]:
 
 def test_every_script_is_in_the_catalog_or_says_why_not():
     scripts = {p.name for p in (REPO_ROOT / "scripts").glob("*.py")}
-    run = {
-        Path(part).name for spec in CATALOG for part in spec.argv if part.startswith("scripts/")
-    }
+    run = {Path(part).name for spec in CATALOG for part in spec.argv if part.startswith("scripts/")}
     missing = scripts - run - set(SCRIPTS_NOT_IN_CATALOG)
     assert not missing, f"add a catalog entry (or a reason here) for: {sorted(missing)}"
     assert not set(SCRIPTS_NOT_IN_CATALOG) - scripts, "a listed script no longer exists"
@@ -374,7 +377,7 @@ def _runner(tmp_path, processes=None, killed=None):
 def test_start_spawns_the_catalog_command_and_logs_it(tmp_path):
     runner, spawned = _runner(tmp_path)
     run = runner.start("health", {})
-    (argv, cwd, _), = spawned
+    ((argv, cwd, _),) = spawned
     assert argv == [sys.executable, "-m", "ibkr_trader.cli", "health"]
     assert cwd == tmp_path
     assert run.status == "running"
@@ -417,6 +420,40 @@ def test_a_finished_run_reports_its_exit(tmp_path):
     assert payload["status"] == "failed" and payload["finished"]
     process.code = 0  # recorded once; a later poll does not rewrite history
     assert runner.get(run.id).status == "failed"
+
+
+def test_a_task_run_records_its_exit_once_and_reports_it(tmp_path):
+    started = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    process = FakeProcess()
+    run = TaskRun(7, "health", "Scheduler health", ["a", "b"], tmp_path / "x.log", started, process)
+    run.refresh(started + timedelta(seconds=1))
+    assert run.status == "running" and run.finished is None
+    process.code = 0
+    finished = started + timedelta(seconds=5)
+    run.refresh(finished)
+    assert (run.status, run.exit_code, run.finished, run.process) == (
+        "succeeded",
+        0,
+        finished,
+        None,
+    )
+    process.code = 1
+    run.refresh(finished + timedelta(seconds=5))  # no process left: nothing rewritten
+    assert run.exit_code == 0
+    assert run.to_json() == {
+        "id": 7,
+        "task_id": "health",
+        "label": "Scheduler health",
+        "command": "a b",
+        "status": "succeeded",
+        "exit_code": 0,
+        "started": started.isoformat(),
+        "finished": finished.isoformat(),
+        "log": str(tmp_path / "x.log"),
+    }
+    cancelled = TaskRun(8, "health", "h", [], tmp_path / "y.log", started, None, 1, finished, True)
+    assert cancelled.status == "cancelled"
+    assert TaskRun(9, "health", "h", [], tmp_path / "z.log", started).to_json()["finished"] is None
 
 
 def test_success_is_exit_zero(tmp_path):

@@ -410,9 +410,7 @@ CATALOG: tuple[TaskSpec, ...] = (
         "Sentiment: re-score",
         "Re-score stored rows not already produced by the chosen model.",
         (*CLI, "sentiment", "rescore"),
-        (
-            Param("model", "Model", flag="--model", choices=("finbert", "vader"), default="finbert"),
-        ),
+        (Param("model", "Model", flag="--model", choices=("finbert", "vader"), default="finbert"),),
     ),
     TaskSpec(
         "archive-status",
