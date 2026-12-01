@@ -23,13 +23,16 @@ tested without a database; ``BacktestEngine.run()`` is the thin DB-loading wrapp
 """
 
 import hashlib
+import logging
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from functools import partial
 
 import numpy as np
 import pandas as pd
+from pandera.errors import SchemaErrors
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -46,7 +49,9 @@ from ibkr_trader.signals.features import (
     load_corporate_inputs,
 )
 from ibkr_trader.signals.portfolio import Allocator, Weights, get_allocator
-from ibkr_trader.signals.schemas import validate_price_frame
+from ibkr_trader.signals.schemas import format_schema_errors, validate_price_frame
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -838,6 +843,23 @@ def load_instrument_series(
     return None
 
 
+def set_aside_invalid(symbol: str, load: Callable[[], Series | None]) -> Series | None:
+    """``load()``, or None (logged) when the series' bars fail validation.
+
+    For a universe member only. One malformed series (a delisted name's placeholder bars,
+    a provider's partial row) must not stop training or a simulation over a thousand
+    other names: the series is left out and reported, never repaired, as the snapshot's
+    ``load_valid_universe`` does. A benchmark or FX series is not a member and still
+    raises, since nothing downstream can be computed without it.
+    """
+    try:
+        return load()
+    except SchemaErrors as exc:
+        reason = "; ".join(format_schema_errors(exc)[:3])
+        logger.warning("left out %s, its bars failed validation: %s", symbol, reason)
+        return None
+
+
 def _load_universe(
     session: Session,
     symbols: list[str],
@@ -848,7 +870,9 @@ def _load_universe(
 ) -> dict[int, Series]:
     universe: dict[int, Series] = {}
     for symbol in symbols:
-        series = _load_series(session, symbol, start, end, validate=validate)
+        series = set_aside_invalid(
+            symbol, partial(_load_series, session, symbol, start, end, validate=validate)
+        )
         if series is not None:
             universe[series.instrument_id] = series
     return universe

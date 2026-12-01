@@ -27,6 +27,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
+from functools import partial
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -39,6 +40,7 @@ from ibkr_trader.backtest.engine import (
     _universe_hash,
     curated_provenance,
     load_instrument_series,
+    set_aside_invalid,
 )
 from ibkr_trader.db.models import IndexMembership, Instrument, IpoEvent
 
@@ -146,6 +148,20 @@ def load_spans(session: Session, index_code: str, start: date, end: date) -> lis
     ]
 
 
+def _load_member(
+    session: Session, iid: int, start: datetime, end: datetime, *, validate: bool
+) -> Series | None:
+    """One universe member's bars, or None: no instrument, no bars, or bars that fail
+    validation (set aside and logged, ``set_aside_invalid``)."""
+    instrument = session.get(Instrument, iid)
+    if instrument is None:
+        return None
+    return set_aside_invalid(
+        instrument.symbol,
+        partial(load_instrument_series, session, instrument, start, end, validate=validate),
+    )
+
+
 def load_index_universe(
     session: Session,
     index_code: str,
@@ -165,16 +181,13 @@ def load_index_universe(
     spans = load_spans(session, index_code, start.date(), end.date())
     universe: dict[int, Series] = {}
     for iid, member in member_ranges(spans).items():
-        instrument = session.get(Instrument, iid)
-        series = (
-            load_instrument_series(session, instrument, start, end, validate=validate)
-            if instrument
-            else None
-        )
+        series = _load_member(session, iid, start, end, validate=validate)
         if series is not None:
             universe[iid] = replace(series, member_ranges=member)
     for symbol in extra_symbols:
-        extra = _load_series(session, symbol, start, end, validate=validate)
+        extra = set_aside_invalid(
+            symbol, partial(_load_series, session, symbol, start, end, validate=validate)
+        )
         if extra is not None and extra.instrument_id not in universe:
             universe[extra.instrument_id] = extra
     return universe, spans
@@ -261,12 +274,7 @@ def load_ipo_cohort(
             residue[residue_key[resolution]] += 1
     cohort: dict[int, Series] = {}
     for iid in sorted(priced):
-        instrument = session.get(Instrument, iid)
-        series = (
-            load_instrument_series(session, instrument, start, end, validate=validate)
-            if instrument
-            else None
-        )
+        series = _load_member(session, iid, start, end, validate=validate)
         if series is not None:
             cohort[iid] = series
     return cohort, residue
