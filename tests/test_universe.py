@@ -1,13 +1,19 @@
 """Point-in-time index universes: spans → gated Series, coverage, and the DB loader."""
 
+import logging
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ibkr_trader.backtest.engine import DELISTED_AFTER_DAYS, Series, curated_provenance
+from ibkr_trader.backtest.engine import (
+    DELISTED_AFTER_DAYS,
+    Series,
+    curated_provenance,
+    set_aside_invalid,
+)
 from ibkr_trader.backtest.universe import (
     SP500,
     Coverage,
@@ -340,6 +346,50 @@ def test_load_ipo_cohort_skips_listings_with_no_bars_in_the_window():
         {},
         {"unpriced_listings": 0, "pending_listings": 0},
     )
+
+
+def _break_one_bar(session: Session, instrument: Instrument) -> None:
+    """A close above its own high: what a delisted name's placeholder rows look like."""
+    bar = session.scalars(
+        select(PriceBar).where(PriceBar.instrument_id == instrument.id).order_by(PriceBar.ts)
+    ).first()
+    assert bar is not None
+    bar.close = bar.high * 2
+    session.flush()
+
+
+def test_a_member_whose_bars_fail_validation_is_left_out_of_every_universe(caplog):
+    """One bad series must not stop training or a simulation over every other name."""
+    session = _session()
+    live, dead, etf = _seed_two_member_index(session)
+    flop = _instrument_with_bars(session, "FLOP", "NYSE", _days(20, D0 + timedelta(days=30)))
+    _ipo(session, "Flop", D0 + timedelta(days=30), flop.id, "tiingo:FLOP")
+    for broken in (dead, etf, flop):  # an index member, an ungated extra, an IPO listing
+        _break_one_bar(session, broken)
+    window = (datetime(2019, 6, 1, tzinfo=UTC), datetime(2020, 12, 31, tzinfo=UTC))
+
+    with caplog.at_level(logging.WARNING, logger="ibkr_trader.backtest.engine"):
+        curated = load_universe_panel(session, ["AAA", "SPY"], window)
+        indexed = UniverseSpec(("SPY",), SP500, ipo_cohort=True).load(session, window)
+
+    assert set(curated.series) == {live.id}
+    assert set(indexed.series) == {live.id}
+    left_out = [r.getMessage() for r in caplog.records]
+    assert any("left out TWTR" in m and "close_within_high_low" in m for m in left_out)
+    assert any("left out SPY" in m for m in left_out)
+    assert any("left out FLOP" in m for m in left_out)
+
+
+def test_set_aside_invalid_passes_through_a_good_series_and_any_other_error():
+    good = _series(1, _days(3))
+    assert set_aside_invalid("OK", lambda: good) is good
+    assert set_aside_invalid("NONE", lambda: None) is None
+
+    def database_down() -> Series | None:
+        raise RuntimeError("connection refused")
+
+    with pytest.raises(RuntimeError, match="connection refused"):  # not a bad series: loud
+        set_aside_invalid("DOWN", database_down)
 
 
 def test_index_provenance_hash_tracks_the_instruments_loaded():
