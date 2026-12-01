@@ -20,6 +20,7 @@ from sqlalchemy.pool import StaticPool
 from ibkr_trader.advisory.service import PlanError
 from ibkr_trader.db.models import BacktestRun, Base
 from ibkr_trader.web.app import AppConfig, PlanRequest, create_app
+from ibkr_trader.web.tasks import TaskRunner
 
 TEST_HOSTS = ("testserver", "127.0.0.1", "localhost")
 
@@ -232,3 +233,115 @@ def test_an_unbuilt_frontend_says_how_to_build_it(engine, tmp_path):
     response = _client(engine, tmp_path, static_dir=tmp_path / "nowhere").get("/")
     assert response.status_code == 503
     assert "npm --prefix frontend run build" in response.text
+
+
+# ---- the Tasks page ------------------------------------------------------------------------
+
+
+class _Process:
+    pid = 99
+
+    def __init__(self):
+        self.code = None
+
+    def poll(self):
+        return self.code
+
+    def wait(self, timeout=None):
+        return self.code
+
+
+def _task_client(engine, tmp_path):
+    processes: list[_Process] = []
+
+    def spawn(argv, cwd, log):
+        log.write(b"working\n")
+        processes.append(_Process())
+        return processes[-1]
+
+    def kill(process):
+        process.code = 1
+
+    runner = TaskRunner(tmp_path / "task-logs", tmp_path, spawn=spawn, kill=kill)
+    return _client(engine, tmp_path, task_runner=runner), processes
+
+
+JSON = {"content-type": "application/json"}
+
+
+def test_tasks_lists_the_catalog_and_no_runs_yet(engine, tmp_path):
+    client, _ = _task_client(engine, tmp_path)
+    body = client.get("/api/tasks").json()
+    ids = [t["id"] for t in body["tasks"]]
+    assert "snapshot-monthly" in ids and "start-scheduler" in ids
+    assert body["runs"] == []
+
+
+def test_a_task_starts_streams_its_log_and_finishes(engine, tmp_path):
+    client, processes = _task_client(engine, tmp_path)
+    run = client.post(
+        "/api/tasks/snapshot-monthly", json={"params": {"scope": "--skip-ingest"}}
+    ).json()
+    assert run["status"] == "running"
+    assert run["command"].endswith("scripts/snapshot-monthly.py --skip-ingest")
+
+    log = client.get(f"/api/tasks/runs/{run['id']}/log").json()
+    assert "working" in log["text"]
+    processes[0].code = 0
+    tail = client.get(f"/api/tasks/runs/{run['id']}/log", params={"offset": log["offset"]})
+    assert tail.json()["text"] == ""
+    assert tail.json()["run"]["status"] == "succeeded"
+    assert client.get("/api/tasks").json()["runs"][0]["id"] == run["id"]
+
+
+def test_a_task_post_must_be_json(engine, tmp_path):
+    client, processes = _task_client(engine, tmp_path)
+    response = client.post(
+        "/api/tasks/health", content='{"params": {}}', headers={"content-type": "text/plain"}
+    )
+    assert response.status_code == 415
+    assert processes == []
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "status"),
+    [
+        ("/api/tasks/nope", {"params": {}}, 404),
+        ("/api/tasks/run-job", {"params": {"job": "paper"}}, 422),
+        ("/api/tasks/ingest", {"params": {"mode": "social", "arg": "--evil"}}, 422),
+        ("/api/tasks/health", {"params": {"x": 1}}, 422),
+        ("/api/tasks/health", {"params": "health"}, 422),
+        ("/api/tasks/health", ["params"], 422),
+    ],
+)
+def test_a_refused_task_spawns_nothing(engine, tmp_path, path, body, status):
+    client, processes = _task_client(engine, tmp_path)
+    assert client.post(path, json=body).status_code == status
+    assert processes == []
+
+
+def test_malformed_json_is_refused(engine, tmp_path):
+    client, _ = _task_client(engine, tmp_path)
+    assert client.post("/api/tasks/health", content="{", headers=JSON).status_code == 422
+
+
+def test_a_second_task_waits_for_the_first(engine, tmp_path):
+    client, _ = _task_client(engine, tmp_path)
+    assert client.post("/api/tasks/health", json={"params": {}}).status_code == 200
+    response = client.post("/api/tasks/db-check", json={"params": {}})
+    assert response.status_code == 409
+    assert "still running" in response.json()["detail"]
+
+
+def test_a_running_task_can_be_stopped(engine, tmp_path):
+    client, _ = _task_client(engine, tmp_path)
+    run = client.post("/api/tasks/health", json={"params": {}}).json()
+    stopped = client.post(f"/api/tasks/runs/{run['id']}/cancel", json={})
+    assert stopped.json()["status"] == "cancelled"
+    assert client.post("/api/tasks/health", json={"params": {}}).status_code == 200
+
+
+def test_an_unknown_run_is_404(engine, tmp_path):
+    client, _ = _task_client(engine, tmp_path)
+    assert client.get("/api/tasks/runs/7/log").status_code == 404
+    assert client.post("/api/tasks/runs/7/cancel", json={}).status_code == 404

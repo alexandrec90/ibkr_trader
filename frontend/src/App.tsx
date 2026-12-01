@@ -7,19 +7,21 @@ const PaperPage = lazy(() => import('./pages/PaperPage.tsx').then((m) => ({ defa
 const ReportsPage = lazy(() =>
   import('./pages/ReportsPage.tsx').then((m) => ({ default: m.ReportsPage })),
 )
+const TasksPage = lazy(() => import('./pages/TasksPage.tsx').then((m) => ({ default: m.TasksPage })))
 
 export const TABS = [
   { id: 'models', label: 'Models', Page: ModelsPage },
   { id: 'orders', label: 'Order recommendations', Page: OrdersPage },
   { id: 'paper', label: 'Paper trading', Page: PaperPage },
   { id: 'reports', label: 'Reports', Page: ReportsPage },
+  { id: 'tasks', label: 'Tasks', Page: TasksPage },
 ] as const
 
 type TabId = (typeof TABS)[number]['id']
 
-/** `#/paper` -> "paper"; anything unknown is the first tab. */
+/** `#/paper` -> "paper" (a `?query` after it is the page's own); unknown is the first tab. */
 export function tabFromHash(hash: string): TabId {
-  const id = hash.replace(/^#\/?/, '')
+  const id = hash.replace(/^#\/?/, '').split('?')[0]
   return TABS.find((t) => t.id === id)?.id ?? TABS[0].id
 }
 
@@ -109,7 +111,7 @@ export function App() {
           ))}
         </nav>
         <span className="badge" title="ENVIRONMENT=paper is the ceiling; this UI places no orders">
-          paper · read-only
+          paper · no orders
         </span>
         <select
           aria-label="theme"

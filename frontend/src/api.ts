@@ -167,6 +167,50 @@ export interface ReportFile {
   modified: string
 }
 
+/** Shapes mirror `web/tasks.py` (`TaskSpec.to_json`, `TaskRun.to_json`). */
+export interface TaskParam {
+  name: string
+  label: string
+  kind: 'choice' | 'text' | 'date'
+  choices: string[]
+  default: string
+  required: boolean
+  help: string
+}
+
+export interface TaskSpec {
+  id: string
+  group: string
+  label: string
+  description: string
+  params: TaskParam[]
+}
+
+export type RunStatus = 'running' | 'succeeded' | 'failed' | 'cancelled'
+
+export interface TaskRun {
+  id: number
+  task_id: string
+  label: string
+  command: string
+  status: RunStatus
+  exit_code: number | null
+  started: string
+  finished: string | null
+  log: string
+}
+
+export interface TaskCatalog {
+  tasks: TaskSpec[]
+  runs: TaskRun[]
+}
+
+export interface TaskLog {
+  run: TaskRun
+  text: string
+  offset: number
+}
+
 /** Fetch JSON, turning a non-2xx answer into an Error carrying the server's `detail`. */
 export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init)
@@ -180,6 +224,19 @@ export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> 
     )
   }
   return (await response.json()) as T
+}
+
+const JSON_POST = { method: 'POST', headers: { 'Content-Type': 'application/json' } }
+
+export function startTask(taskId: string, params: Record<string, string>): Promise<TaskRun> {
+  return fetchJson(`/api/tasks/${encodeURIComponent(taskId)}`, {
+    ...JSON_POST,
+    body: JSON.stringify({ params }),
+  })
+}
+
+export function cancelTask(runId: number): Promise<TaskRun> {
+  return fetchJson(`/api/tasks/runs/${runId}/cancel`, { ...JSON_POST, body: '{}' })
 }
 
 export function postPlan(options: PlanOptions): Promise<{ plan: Plan }> {

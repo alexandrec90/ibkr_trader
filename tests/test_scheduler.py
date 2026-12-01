@@ -2121,3 +2121,29 @@ def test_event_calendars_fire_on_startup_and_the_sweeps_wait():
         assert jobs[job_id].next_run_time <= before + startup_window
     assert jobs["fundamentals_poll"].next_run_time >= before + timedelta(hours=24)
     assert jobs["buybacks_poll"].next_run_time >= before + timedelta(hours=168)
+
+
+def test_job_catalog_offers_every_scheduled_job_by_its_health_label():
+    job_health.reset()
+    scheduler.build_scheduler(settings=_settings())
+    scheduled = set(job_health.snapshot()["jobs"])
+    assert set(scheduler.job_catalog(settings=_settings())) == scheduled
+
+
+def test_job_catalog_neither_runs_nor_records_anything(monkeypatch):
+    job_health.reset()
+    ran = []
+    monkeypatch.setattr(scheduler, "poll_social_job", lambda *a: ran.append("social"))
+    jobs = scheduler.job_catalog(settings=_settings())
+    assert ran == []
+    assert job_health.snapshot()["jobs"] == {}
+    jobs["social"]()  # the catalog hands back the job itself, unguarded
+    assert ran == ["social"]
+
+
+def test_the_ui_offers_every_scheduler_job_but_the_paper_loop():
+    from ibkr_trader.web.tasks import SCHEDULER_JOBS
+
+    jobs = scheduler.job_catalog(settings=_settings())
+    assert "paper" in jobs
+    assert set(SCHEDULER_JOBS) == set(jobs) - {"paper"}

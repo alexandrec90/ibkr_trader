@@ -1,10 +1,11 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { Plan } from '../api.ts'
+import type { Plan, TaskCatalog, TaskRun } from '../api.ts'
 import { App, PageBoundary, tabFromHash } from '../App.tsx'
 import { OrdersPage } from './OrdersPage.tsx'
 import { PaperPage } from './PaperPage.tsx'
+import { TasksPage, taskFromHash } from './TasksPage.tsx'
 
 /** Answer each URL prefix with a body (or a `[status, detail]` failure). */
 function mockApi(routes: Record<string, unknown>) {
@@ -75,6 +76,108 @@ describe('tabFromHash', () => {
     expect(tabFromHash('#/nope')).toBe('models')
     expect(tabFromHash('')).toBe('models')
   })
+
+  it('ignores the query a page reads for itself', () => {
+    expect(tabFromHash('#/tasks?task=snapshot-monthly')).toBe('tasks')
+  })
+})
+
+describe('taskFromHash', () => {
+  it('reads the preselected task, if any', () => {
+    expect(taskFromHash('#/tasks?task=snapshot-monthly')).toBe('snapshot-monthly')
+    expect(taskFromHash('#/tasks')).toBeUndefined()
+    expect(taskFromHash('#/tasks?other=1')).toBeUndefined()
+  })
+})
+
+const TASKS: TaskCatalog = {
+  tasks: [
+    {
+      id: 'health',
+      group: 'Scheduler',
+      label: 'Scheduler health',
+      description: 'What each job last did.',
+      params: [],
+    },
+    {
+      id: 'snapshot-monthly',
+      group: 'Snapshot',
+      label: 'Snapshot: Run Monthly',
+      description: 'Prices, then snapshot run --all.',
+      params: [
+        {
+          name: 'scope',
+          label: 'Scope',
+          kind: 'choice',
+          choices: ['--full', '--skip-ingest'],
+          default: '--full',
+          required: true,
+          help: '',
+        },
+      ],
+    },
+  ],
+  runs: [],
+}
+
+const RUN: TaskRun = {
+  id: 1,
+  task_id: 'snapshot-monthly',
+  label: 'Snapshot: Run Monthly',
+  command: 'python scripts/snapshot-monthly.py --skip-ingest',
+  status: 'succeeded',
+  exit_code: 0,
+  started: '2026-11-30T12:00:00+00:00',
+  finished: '2026-11-30T12:02:00+00:00',
+  log: 'logs/ui-tasks/1.log',
+}
+
+describe('TasksPage', () => {
+  it('preselects the task the hash names and posts its parameters as JSON', async () => {
+    window.location.hash = '#/tasks?task=snapshot-monthly'
+    const calls = mockApi({
+      '/api/tasks/runs/1/log': { run: RUN, text: 'saved 3 forward snapshot(s)\n', offset: 28 },
+      '/api/tasks/snapshot-monthly': null, // matched by prefix; only its POST is answered
+      'POST /api/tasks/snapshot-monthly': RUN,
+      '/api/tasks': TASKS,
+    })
+    render(<TasksPage />)
+    const scope = await screen.findByLabelText('Scope')
+    fireEvent.change(scope, { target: { value: '--skip-ingest' } })
+    fireEvent.submit(screen.getByRole('button', { name: 'Run' }).closest('form')!)
+
+    expect(await screen.findByText(/saved 3 forward snapshot/)).toBeTruthy()
+    const post = calls.find((c) => c.init?.method === 'POST')!
+    expect(post.url).toBe('/api/tasks/snapshot-monthly')
+    expect(new Headers(post.init?.headers).get('Content-Type')).toBe('application/json')
+    expect(JSON.parse(String(post.init?.body))).toEqual({ params: { scope: '--skip-ingest' } })
+  })
+
+  it('shows why a task was refused', async () => {
+    window.location.hash = '#/tasks'
+    mockApi({
+      '/api/tasks/health': null,
+      'POST /api/tasks/health': ['fail', 409, 'Scheduler health is still running (run 3)'],
+      '/api/tasks': TASKS,
+    })
+    render(<TasksPage />)
+    const button = await screen.findByRole('button', { name: 'Run' })
+    fireEvent.submit(button.closest('form')!)
+    expect(await screen.findByText('Scheduler health is still running (run 3)')).toBeTruthy()
+  })
+
+  it('lists recent runs and offers Stop only while one runs', async () => {
+    window.location.hash = '#/tasks'
+    const running: TaskRun = { ...RUN, status: 'running', exit_code: null, finished: null }
+    mockApi({
+      '/api/tasks/runs/1/log': { run: running, text: '', offset: 0 },
+      '/api/tasks': { ...TASKS, runs: [running] },
+    })
+    render(<TasksPage />)
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'A task is running…' })).toBeTruthy()
+    expect(screen.getByText(running.command)).toBeTruthy()
+  })
 })
 
 describe('OrdersPage', () => {
@@ -109,6 +212,8 @@ describe('OrdersPage', () => {
     mockApi({ '/api/plan': { plan: null, strategies: [] } })
     render(<OrdersPage />)
     expect(await screen.findByText(/No strategy has a forward snapshot yet/)).toBeTruthy()
+    const link = screen.getByRole('link', { name: 'Snapshot: Run Monthly' })
+    expect(link.getAttribute('href')).toBe('#/tasks?task=snapshot-monthly')
   })
 })
 

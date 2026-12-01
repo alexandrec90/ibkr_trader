@@ -5,9 +5,11 @@ and stopped with its terminal, like the MLflow viewer: nothing stays resident, w
 the lesson of the Streamlit dashboard this replaces (TODO.md, 2026-07-19).
 
 Everything is a GET except ``POST /api/plan``, which redeems the Questrade token to build
-an advisory plan. Nothing here transmits an order to any broker. Two guards keep another
-web page in the same browser from driving or reading it: the Host header must name the
-loopback (no DNS rebinding), and the POST must be ``application/json``, which a
+an advisory plan, and the Tasks page's ``POST /api/tasks/...``, which launches an entry of
+``tasks.CATALOG`` (the project's scripts and CLI commands) or stops one. Nothing here
+transmits an order to any broker: the catalog leaves the paper-trading loop out. Two guards
+keep another web page in the same browser from driving or reading it: the Host header must
+name the loopback (no DNS rebinding), and every POST must be ``application/json``, which a
 cross-origin page can only send after a CORS preflight this app never grants.
 """
 
@@ -30,9 +32,11 @@ from sqlalchemy.orm import Session
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ibkr_trader.web import views
+from ibkr_trader.web.tasks import CATALOG, TASKS, TaskBusy, TaskError, TaskRun, TaskRunner
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
+TASK_LOG_DIR = REPO_ROOT / "logs" / "ui-tasks"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 DB_DOWN = "cannot reach the database; start it with `docker compose up -d db`"
 
@@ -95,6 +99,7 @@ class AppConfig:
     plan_runner: Callable[[PlanRequest, Path], dict[str, Any]] = run_plan
     today: Callable[[], date] = _utc_today
     allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS
+    task_runner: TaskRunner | None = None  # None: a real one, logging to TASK_LOG_DIR
 
     @property
     def plan_csv(self) -> Path:
@@ -196,6 +201,65 @@ def _report_routes(cfg: AppConfig) -> APIRouter:
     return router
 
 
+async def _json_body(request: Request) -> Any:
+    """The POST body, refused unless it is ``application/json`` (the CSRF guard above)."""
+    if not request.headers.get("content-type", "").startswith("application/json"):
+        raise HTTPException(415, "send the request body as application/json")
+    try:
+        return await request.json()
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+def _task_routes(runner: TaskRunner) -> APIRouter:
+    """The Tasks page: the catalog, launching one entry, its log, and stopping it."""
+    router = APIRouter(prefix="/api/tasks")
+
+    def _run(run_id: int) -> TaskRun:
+        try:
+            return runner.get(run_id)
+        except KeyError:
+            raise HTTPException(404, f"no run {run_id}") from None
+
+    @router.get("")
+    def catalog() -> dict[str, Any]:
+        return {
+            "tasks": [spec.to_json() for spec in CATALOG],
+            "runs": [run.to_json() for run in runner.runs()],
+        }
+
+    @router.post("/{task_id}")
+    async def start(task_id: str, request: Request) -> dict[str, Any]:
+        body = await _json_body(request)
+        params = body.get("params", {}) if isinstance(body, dict) else None
+        if not isinstance(params, dict) or not all(
+            isinstance(v, str) for v in params.values()
+        ):
+            raise HTTPException(422, "send {\"params\": {name: string}}")
+        if task_id not in TASKS:
+            raise HTTPException(404, f"no task {task_id!r}")
+        try:
+            return runner.start(task_id, params).to_json()
+        except TaskError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except TaskBusy as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @router.get("/runs/{run_id}/log")
+    def log(run_id: int, offset: int = Query(0, ge=0)) -> dict[str, Any]:
+        _run(run_id)
+        run, text, next_offset = runner.read_log(run_id, offset)
+        return {"run": run.to_json(), "text": text, "offset": next_offset}
+
+    @router.post("/runs/{run_id}/cancel")
+    async def cancel(run_id: int, request: Request) -> dict[str, Any]:
+        await _json_body(request)
+        _run(run_id)
+        return runner.cancel(run_id).to_json()
+
+    return router
+
+
 async def _db_down(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"detail": DB_DOWN}, status_code=503)
 
@@ -206,7 +270,9 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
     app = FastAPI(title="ibkr-trader", docs_url="/api/docs", openapi_url="/api/openapi.json")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(cfg.allowed_hosts))
     app.add_exception_handler(OperationalError, _db_down)
-    for router in (_page_routes(cfg), _plan_routes(cfg), _report_routes(cfg)):
+    runner = cfg.task_runner or TaskRunner(log_dir=TASK_LOG_DIR, cwd=REPO_ROOT)
+    routers = (_page_routes(cfg), _plan_routes(cfg), _report_routes(cfg), _task_routes(runner))
+    for router in routers:
         app.include_router(router)
     if cfg.static_dir is not None and (cfg.static_dir / "index.html").is_file():
         app.mount("/", StaticFiles(directory=cfg.static_dir, html=True), name="frontend")

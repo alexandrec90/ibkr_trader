@@ -1973,6 +1973,30 @@ def serve(
     run_scheduler(migrate=migrate)
 
 
+@app.command("run-job")
+def run_job(
+    label: str = typer.Argument("", help="a `serve` job's health label; omit to list them"),
+):
+    """Run one `serve` job once, now, in this process — what the scheduler would have run.
+
+    For a machine whose scheduler is down, or a job you do not want to wait a cadence for.
+    The job raises rather than being swallowed: a failure exits 1 with its error. It does
+    not touch the health artifact, which describes the scheduler and not this run.
+    """
+    from ibkr_trader.scheduler import job_catalog
+
+    jobs = job_catalog()
+    if not label:
+        for name in sorted(jobs):
+            typer.echo(name)
+        return
+    job = jobs.get(label)
+    if job is None:
+        raise typer.BadParameter(f"no job {label!r}; one of: {', '.join(sorted(jobs))}")
+    result = job()
+    typer.echo(f"{label}: {result}")
+
+
 @app.command("notify-test")
 def notify_test():
     """Send one test push through ntfy, to confirm gateway login alerts reach your phone."""
