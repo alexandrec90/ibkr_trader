@@ -18,11 +18,13 @@ It lives here rather than inside ``migrations/env.py`` because that file runs mi
 an import side effect and so cannot be imported by a test.
 """
 
+from typing import Any
+
 from data_lake.db.adoption import include_only
 
 from ibkr_trader.db.models import LAKE_TABLES, TRADING_TABLES
 
-__all__ = ["ADOPTED_LAKE_TABLES", "ADOPTED_TABLES", "include_object"]
+__all__ = ["ADOPTED_LAKE_TABLES", "ADOPTED_TABLES", "TIMESCALE_OWNED_INDEXES", "include_object"]
 
 #: Lake tables belonging to another consumer. This repo's migrations created every other
 #: lake table — the package was carved out of this schema — so the adoption list is easier
@@ -39,5 +41,25 @@ ADOPTED_LAKE_TABLES = LAKE_TABLES - FOREIGN_LAKE_TABLES
 #: this repo and there is no consumer they could belong to.
 ADOPTED_TABLES = ADOPTED_LAKE_TABLES | TRADING_TABLES
 
-#: The Alembic ``include_object`` hook, wired in ``migrations/env.py``.
-include_object = include_only(ADOPTED_TABLES)
+#: Indexes TimescaleDB creates itself and no model declares. ``create_hypertable`` (migration
+#: ``f7b8c9d0e1f2``) builds ``<table>_<time column>_idx`` because ``create_default_indexes``
+#: defaults to true. ``price_bars`` is a lake table, so the model cannot declare it, and
+#: without this autogenerate against any TimescaleDB database — production included —
+#: proposes ``remove_index price_bars.price_bars_ts_idx``, dropping an index queries use.
+TIMESCALE_OWNED_INDEXES = frozenset({"price_bars_ts_idx"})
+
+_adopted = include_only(ADOPTED_TABLES)
+
+
+def include_object(
+    obj: Any, name: str | None, type_: str, reflected: bool, compare_to: Any
+) -> bool:
+    """The Alembic ``include_object`` hook, wired in ``migrations/env.py``.
+
+    The adoption filter, plus one exclusion: an index reflected from the database with no
+    model counterpart that TimescaleDB owns. A model that ever declares one of those names
+    is compared as usual, since ``compare_to`` is then the declared index.
+    """
+    if type_ == "index" and reflected and compare_to is None and name in TIMESCALE_OWNED_INDEXES:
+        return False
+    return _adopted(obj, name, type_, reflected, compare_to)
