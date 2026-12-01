@@ -232,10 +232,8 @@ def _task_routes(runner: TaskRunner) -> APIRouter:
     async def start(task_id: str, request: Request) -> dict[str, Any]:
         body = await _json_body(request)
         params = body.get("params", {}) if isinstance(body, dict) else None
-        if not isinstance(params, dict) or not all(
-            isinstance(v, str) for v in params.values()
-        ):
-            raise HTTPException(422, "send {\"params\": {name: string}}")
+        if not isinstance(params, dict) or not all(isinstance(v, str) for v in params.values()):
+            raise HTTPException(422, 'send {"params": {name: string}}')
         if task_id not in TASKS:
             raise HTTPException(404, f"no task {task_id!r}")
         try:
