@@ -183,7 +183,11 @@ Prefer `stop` over `down` so the `pgdata` volume and its schema survive.
   `CATALOG` — the `scripts/*-task.py` scripts, CLI commands, and any `serve` job once via
   `ibkr-trader run-job` — one at a time, as argument lists with validated values. Neither
   transmits an order: the catalog leaves the paper-trading loop out
-  (`tests/test_web_tasks.py` holds that), and a new script worth a click gets a catalog entry.
+  (`tests/test_web_tasks.py` holds that). **Every `scripts/*.py` and every `ibkr-trader`
+  command is runnable from there**: the same test fails on one that has neither a catalog
+  entry nor a line in its `SCRIPTS_NOT_IN_CATALOG` / `COMMANDS_NOT_IN_CATALOG` saying why
+  (agent tooling, the paper loop, covered by another entry). Empty states link to the task
+  that fills them (`#/tasks?task=<id>`), not to a shell command.
 - `src/ibkr_trader/backtest/` — engine (costs are first-class, no look-ahead) + metrics.
   DB only, no network.
 - `src/ibkr_trader/execution/` — `Broker` ABC → `IbkrBroker` (ib_async), `risk.py` pre-trade

@@ -15,8 +15,8 @@ export function ReportsPage() {
       {reports.error && <p className="error">{reports.error}</p>}
       {reports.data?.length === 0 && (
         <p className="empty">
-          No reports yet. Run <em>Report: Run Strategy Lab</em> or{' '}
-          <code>python scripts/report-task.py results</code>.
+          No reports yet. Run <a href="#/tasks?task=report-lab">Report: strategy lab</a> or{' '}
+          <a href="#/tasks?task=report">Report: build view</a> on the Tasks tab.
         </p>
       )}
       {reports.data && reports.data.length > 0 && (

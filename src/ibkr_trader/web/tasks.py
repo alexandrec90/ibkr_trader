@@ -85,6 +85,9 @@ INGEST_MODES = (
 )
 ACCOUNTS = ("tfsa", "rrsp", "fhsa", "nonreg", "lira")  # accounts.AccountType
 UNIVERSE_FILES = ("tickers-etfs.txt", "tickers.txt")
+#: Metric keys `backtest compare --sort-by` ranks on (keys of a run's metrics JSON).
+SORT_METRICS = ("sharpe", "sortino", "cagr", "calmar", "total_return", "max_drawdown")
+DAY_SPANS = ("0", "7", "14", "30", "90")
 
 
 class TaskError(ValueError):
@@ -313,12 +316,57 @@ CATALOG: tuple[TaskSpec, ...] = (
         (_account(), Param("end", "End", kind="date", flag="--end", default="2030-01-01")),
     ),
     TaskSpec(
+        "backtest-compare",
+        "Backtest",
+        "Backtest: leaderboard",
+        "Rank the recorded backtest runs by one metric, best first, into the log.",
+        (*CLI, "backtest", "compare"),
+        (
+            Param("sort_by", "Rank by", flag="--sort-by", choices=SORT_METRICS, default="sharpe"),
+            Param(
+                "strategy",
+                "Strategy",
+                kind="text",
+                flag="--strategy",
+                required=False,
+                help="one strategy only (blank: all)",
+            ),
+        ),
+    ),
+    TaskSpec(
+        "train-run",
+        "Model",
+        "Model: train",
+        "Build the dataset, walk-forward validate and write a versioned artifact under "
+        "models/ml_lt/ (needs the [ml] extra). Labels stop 12 months before the end.",
+        (*CLI, "train", "run"),
+        (
+            Param("start", "Window start", kind="date", flag="--start", default="2015-01-01"),
+            Param("end", "Window end", kind="date", flag="--end"),
+        ),
+    ),
+    TaskSpec(
+        "train-report",
+        "Model",
+        "Model: latest artifact",
+        "The latest trained model's metadata and walk-forward ICs.",
+        (*CLI, "train", "report"),
+    ),
+    TaskSpec(
         "report",
         "Reports",
         "Report: build view",
-        "Writes HTML under reports/ (see the Reports tab); summary prints to the log.",
+        "Writes HTML under reports/ (see the Reports tab); summary prints to the log; models "
+        "serves the MLflow browser until stopped.",
         _script("report-task.py"),
-        (Param("view", "View", choices=("results", "factor", "summary"), default="results"),),
+        (
+            Param(
+                "view",
+                "View",
+                choices=("results", "factor", "summary", "models"),
+                default="results",
+            ),
+        ),
     ),
     TaskSpec(
         "report-lab",
@@ -329,6 +377,77 @@ CATALOG: tuple[TaskSpec, ...] = (
         (
             Param("universe", "Universe", kind="text", flag="--universe", default="sp500"),
             _account(),
+        ),
+    ),
+    TaskSpec(
+        "events",
+        "Data",
+        "Market events",
+        "Stored earnings, dividends, splits, FOMC / Bank of Canada / data releases and IPOs.",
+        (*CLI, "events"),
+        (
+            Param("days", "Days ahead", flag="--days", choices=DAY_SPANS[1:], default="14"),
+            Param("back", "Days back", flag="--back", choices=DAY_SPANS, default="0"),
+        ),
+    ),
+    TaskSpec(
+        "score-sentiment",
+        "Data",
+        "Sentiment: score pending",
+        "Score every unscored news/social row with the configured model.",
+        (*CLI, "score-sentiment"),
+    ),
+    TaskSpec(
+        "sentiment-download",
+        "Data",
+        "Sentiment: download FinBERT",
+        "Cache ProsusAI/finbert in the local Hugging Face cache.",
+        (*CLI, "sentiment", "download"),
+    ),
+    TaskSpec(
+        "sentiment-rescore",
+        "Data",
+        "Sentiment: re-score",
+        "Re-score stored rows not already produced by the chosen model.",
+        (*CLI, "sentiment", "rescore"),
+        (
+            Param("model", "Model", flag="--model", choices=("finbert", "vader"), default="finbert"),
+        ),
+    ),
+    TaskSpec(
+        "archive-status",
+        "Archive",
+        "Archive: objects",
+        "Archived data objects and their sizes.",
+        (*CLI, "archive", "status"),
+    ),
+    TaskSpec(
+        "archive-catalog",
+        "Archive",
+        "Archive: catalog",
+        "Per archived dataset: natural key, row count and span.",
+        (*CLI, "archive", "catalog"),
+    ),
+    TaskSpec(
+        "archive-restore-bars",
+        "Archive",
+        "Archive: restore bars",
+        "Copy archived bars for a window back into Postgres.",
+        (*CLI, "archive", "restore-bars"),
+        (
+            Param("start", "Start", kind="date", flag="--start"),
+            Param("end", "End", kind="date", flag="--end"),
+        ),
+    ),
+    TaskSpec(
+        "archive-restore-raw",
+        "Archive",
+        "Archive: restore raw payloads",
+        "Copy archived raw news/social payloads for a window back into Postgres.",
+        (*CLI, "archive", "restore-raw"),
+        (
+            Param("start", "Start", kind="date", flag="--start"),
+            Param("end", "End", kind="date", flag="--end"),
         ),
     ),
     TaskSpec(
@@ -365,6 +484,66 @@ CATALOG: tuple[TaskSpec, ...] = (
         "Send a test phone alert",
         "One ntfy push, to confirm gateway login alerts reach your phone.",
         (*CLI, "notify-test"),
+    ),
+    TaskSpec(
+        "start-gateway",
+        "Brokers",
+        "IBKR: start the gateway container",
+        "docker compose --profile ibkr up -d: IB Gateway (needs TWS_USERID/PASSWORD in .env).",
+        ("docker", "compose", "--profile", "ibkr", "up", "-d"),
+    ),
+    TaskSpec(
+        "vnc-viewer",
+        "Brokers",
+        "IBKR: open the gateway's screen",
+        "TigerVNC onto the ib-gateway container, for a 2FA prompt or a stuck login.",
+        _script("vnc-viewer.py"),
+    ),
+    TaskSpec(
+        "db-revision",
+        "Database",
+        "Migrations: autogenerate",
+        "Diff db/models.py against the running database into a new revision under "
+        "migrations/. Writes a file only; read it before committing.",
+        _script("db-revision.py"),
+        (
+            Param(
+                "message",
+                "Message",
+                kind="text",
+                flag="-m",
+                help="short_name_with_underscores",
+            ),
+        ),
+    ),
+    TaskSpec(
+        "docker-down",
+        "Maintenance",
+        "Docker: stop every container",
+        "Every compose profile, volumes kept. Stops the database this page reads too.",
+        _script("docker-down.py"),
+    ),
+    TaskSpec(
+        "docker-prune",
+        "Maintenance",
+        "Docker: prune images and build cache",
+        "Volume-safe prune plus pip cache; skips the WSL disk compaction.",
+        (*_script("docker-prune.py"), "--no-compact"),
+    ),
+    TaskSpec(
+        "docker-prune-full",
+        "Maintenance",
+        "Docker: prune and compact the WSL disk",
+        "As above, then quits Docker Desktop, compacts the VHDX (elevated shell for the full "
+        "reclaim) and restarts Docker and the database.",
+        _script("docker-prune.py"),
+    ),
+    TaskSpec(
+        "e2e",
+        "Maintenance",
+        "Local end-to-end tests",
+        "The tests marked `local`, against the db container; junit in logs/e2e-junit.xml.",
+        _script("e2e.py"),
     ),
 )
 TASKS: dict[str, TaskSpec] = {spec.id: spec for spec in CATALOG}

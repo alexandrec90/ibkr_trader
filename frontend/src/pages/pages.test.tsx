@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Plan, TaskCatalog, TaskRun } from '../api.ts'
 import { App, PageBoundary, tabFromHash } from '../App.tsx'
+import { ModelsPage } from './ModelsPage.tsx'
 import { OrdersPage } from './OrdersPage.tsx'
 import { PaperPage } from './PaperPage.tsx'
 import { TasksPage, taskFromHash } from './TasksPage.tsx'
@@ -332,5 +333,20 @@ describe('App', () => {
     render(<App />)
     expect(await screen.findByText(/No reports yet/)).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Reports' }).getAttribute('aria-current')).toBe('page')
+    const lab = screen.getByRole('link', { name: 'Report: strategy lab' })
+    expect(lab.getAttribute('href')).toBe('#/tasks?task=report-lab')
+  })
+})
+
+describe('ModelsPage', () => {
+  it('links an empty leaderboard and a missing model to the tasks that fill them', async () => {
+    mockApi({ '/api/runs': [], '/api/model': null })
+    render(<ModelsPage />)
+    expect(await screen.findByText(/No backtest runs in the database yet/)).toBeTruthy()
+    expect(await screen.findByText(/No trained model yet/)).toBeTruthy()
+    const hrefs = screen.getAllByRole('link').map((a) => a.getAttribute('href'))
+    expect(hrefs).toContain('#/tasks?task=backtest-run')
+    expect(hrefs).toContain('#/tasks?task=backtest-oos')
+    expect(hrefs).toContain('#/tasks?task=train-run')
   })
 })
