@@ -14,7 +14,7 @@ from ibkr_trader.db.adoption import (
     ADOPTED_LAKE_TABLES,
     ADOPTED_TABLES,
     FOREIGN_LAKE_TABLES,
-    TIMESCALE_INDEXES,
+    TIMESCALE_OWNED_INDEXES,
     include_object,
 )
 from ibkr_trader.db.models import LAKE_TABLES, TRADING_TABLES, Base
@@ -76,31 +76,53 @@ def test_columns_and_indexes_inherit_their_tables_decision():
         assert not include_object(index, index.name, "index", False, None)
 
 
-def _bars_copy() -> sa.Table:
-    """`price_bars` on a metadata of its own: an `Index` built on a column joins its table."""
-    return Base.metadata.tables["price_bars"].to_metadata(sa.MetaData())
+def test_timescale_owned_indexes_are_named_literally():
+    """``create_hypertable``'s default time index on ``price_bars``, and nothing else."""
+    assert TIMESCALE_OWNED_INDEXES == {"price_bars_ts_idx"}
 
 
-def test_timescales_own_time_index_is_never_proposed_for_removal():
-    """`create_hypertable` adds `price_bars_ts_idx`, which no model declares: autogenerate
-    against the `db` image proposed dropping it, and the e2e tier's `alembic check` failed."""
-    bars = _bars_copy()
-    reflected = sa.Index("price_bars_ts_idx", bars.c.ts)
-    assert "price_bars_ts_idx" in TIMESCALE_INDEXES
-    assert not include_object(reflected, "price_bars_ts_idx", "index", True, None)
+def test_no_model_declares_a_timescale_owned_index():
+    """The exclusion is for indexes no model can see; a declared one must be compared."""
+    declared = {ix.name for table in Base.metadata.tables.values() for ix in table.indexes}
+    assert not (declared & TIMESCALE_OWNED_INDEXES)
 
 
-def test_a_declared_index_of_a_timescale_name_is_still_compared():
-    bars = _bars_copy()
-    declared = sa.Index("price_bars_ts_idx", bars.c.ts)
-    assert include_object(declared, "price_bars_ts_idx", "index", False, None)
-    assert include_object(declared, "price_bars_ts_idx", "index", True, declared)
+def _reflected_ts_index() -> sa.Index:
+    table = sa.Table("price_bars", sa.MetaData(), sa.Column("ts", sa.DateTime))
+    return sa.Index("price_bars_ts_idx", table.c.ts)
 
 
-def test_other_reflected_indexes_on_an_adopted_table_are_still_compared():
-    bars = _bars_copy()
-    other = sa.Index("price_bars_close_idx", bars.c.close)
-    assert include_object(other, "price_bars_close_idx", "index", True, None)
+def test_the_hypertable_time_index_is_not_proposed_for_removal():
+    """The regression: autogenerate on TimescaleDB proposed ``remove_index price_bars_ts_idx``.
+
+    Alembic asks with ``reflected=True`` and ``compare_to=None`` for a database index no
+    model declares; answering ``False`` keeps it out of the diff instead of dropping it.
+    """
+    index = _reflected_ts_index()
+    assert not include_object(index, "price_bars_ts_idx", "index", True, None)
+
+
+def test_a_declared_index_of_that_name_is_still_compared():
+    """Only the model-less reflected copy is excluded; a model's own index is not hidden."""
+    index = _reflected_ts_index()
+    assert include_object(index, "price_bars_ts_idx", "index", False, None)
+    assert include_object(index, "price_bars_ts_idx", "index", True, index)
+
+
+def test_other_reflected_model_less_indexes_still_reach_the_diff():
+    """A stray index someone made by hand is still reported, not silently tolerated."""
+    table = sa.Table("price_bars", sa.MetaData(), sa.Column("close", sa.Float))
+    stray = sa.Index("price_bars_close_idx", table.c.close)
+    assert include_object(stray, "price_bars_close_idx", "index", True, None)
+
+
+def test_the_timescale_exclusion_leaves_table_adoption_alone():
+    """The wrapper delegates every other object to the adoption filter unchanged."""
+    assert _admits("price_bars")
+    assert not _admits("listings")
+    listings = Base.metadata.tables["listings"]
+    for index in listings.indexes:
+        assert not include_object(index, index.name, "index", True, None)
 
 
 def test_a_new_foreign_table_is_excluded_the_moment_it_is_classified():

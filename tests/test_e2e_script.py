@@ -85,9 +85,79 @@ def test_the_tier_is_deselected_by_default_and_selected_by_its_own_run():
     really replace the one in `addopts`: pytest is the only witness to both."""
     default = _collect()
     assert default.returncode == 5, default.stdout + default.stderr  # 5: nothing collected
-    tier = _collect("-m", "local")
+    tier = _collect("-m", "ci_e2e")
     assert tier.returncode == 0, tier.stdout + tier.stderr
     assert "test_the_chain_migrates_an_empty_postgres" in tier.stdout
+    # It needs a server, not this PC, so the local tier does not hold it.
+    assert _collect("-m", "local").returncode == 5
+
+
+def test_no_local_test_is_left_so_the_pc_leaves_the_project_to_ci():
+    """`[delivery] e2e = "ci"` tells devkit's PC job to skip this project; it must not
+    say so while a `local` test still exists, or that test would never run."""
+    import tomllib
+
+    config = tomllib.loads((REPO_ROOT / ".devkit.toml").read_text(encoding="utf-8"))
+    assert config["delivery"]["e2e"] == "ci"
+    mark = "pytest.mark." + "local"  # spelled apart, so this file does not match itself
+    marked = [
+        path.name
+        for path in (REPO_ROOT / "tests").rglob("test_*.py")
+        if mark in path.read_text(encoding="utf-8")
+    ]
+    assert marked == []
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        ([], ("local", [])),
+        (["tests/test_x.py::test_y"], ("local", ["tests/test_x.py::test_y"])),
+        (["--ci"], ("ci_e2e", [])),
+        (["--ci", "tests/test_x.py::test_y"], ("ci_e2e", ["tests/test_x.py::test_y"])),
+        (["tests/test_x.py::test_y", "--ci"], ("ci_e2e", ["tests/test_x.py::test_y"])),
+    ],
+)
+def test_ci_flag_picks_the_tier_and_keeps_the_ids(argv, expected):
+    assert load_script().split_args(argv) == expected
+
+
+def test_main_with_ci_selects_the_ci_tier(e2e, capsys):
+    code, seen = run_e2e(e2e, junit(passed(), ended("failure", "bad", "boom")), 1, argv=["--ci"])
+    assert code == 1
+    assert seen[0][seen[0].index("-m", 9) + 1] == "ci_e2e"
+    assert "--ci" not in seen[0]
+    assert "FAILED tests/test_x.py::test_bad - boom" in capsys.readouterr().out
+
+
+def test_main_with_ci_fails_a_skip_under_devkit_e2e(e2e):
+    report = junit(passed(), ended("skipped", "away", "no db"))
+    assert run_e2e(e2e, report, env={e2e.ENV_FLAG: "1"}, argv=["--ci"])[0] == 1
+
+
+def test_main_with_ci_is_red_when_nothing_ran(e2e, capsys):
+    assert run_e2e(e2e, None, argv=["--ci"])[0] == 1
+    assert "no ci_e2e test executed, which is not a pass" in capsys.readouterr().out
+
+
+def test_the_pr_gate_runs_the_ci_tier_on_the_default_branch_only():
+    gate = (REPO_ROOT / ".github" / "workflows" / "pr-gate.yml").read_text(encoding="utf-8")
+    job = gate[gate.index("\n  e2e:") :]
+    assert "scripts/e2e.py --ci" in job
+    assert "github.event_name != 'pull_request'" in job
+    assert "needs: devkit" in job
+    assert "mirror.gcr.io/timescale/timescaledb" in job
+
+
+def test_the_e2e_job_syncs_every_extra_the_check_job_does():
+    """`--ci` collects all of tests/ when no module marks the tier (and a named id may sit
+    in any module), so a module-level importorskip is a collection skip,
+    and under DEVKIT_E2E a skip is red. The first E2E job synced only `ui` and went red on
+    six modules (duckdb, plotly, alphalens, lightgbm): the two sync lines must match."""
+    gate = (REPO_ROOT / ".github" / "workflows" / "pr-gate.yml").read_text(encoding="utf-8")
+    syncs = [line.strip() for line in gate.splitlines() if line.strip().startswith("run: uv sync")]
+    assert len(syncs) == 2, f"expected the check and E2E sync steps, found {syncs}"
+    assert syncs[0] == syncs[1], f"the E2E job syncs {syncs[1]!r}, the check job {syncs[0]!r}"
 
 
 def test_the_tier_installs_the_ui_extra_and_leaves_the_lock_and_venv_alone():
@@ -106,27 +176,39 @@ def test_the_tier_installs_the_ui_extra_and_leaves_the_lock_and_venv_alone():
         "pytest",
     ]
     assert argv[argv.index("-m", 9) + 1] == "local"
-    assert TIER_TEST in argv and "tests" not in argv
     assert "--junitxml=report.xml" in argv
 
 
-def test_the_tier_collects_only_the_modules_that_mark_a_test_local(tmp_path):
+def test_the_ci_tier_collects_its_own_module_alone():
+    argv = load_script().pytest_argv(Path("report.xml"), marker="ci_e2e")
+    assert argv[argv.index("-m", 9) + 1] == "ci_e2e"
+    assert TIER_TEST in argv and "tests" not in argv
+
+
+# Spelled apart, so this file is not itself a module that marks a test `local`.
+LOCAL_MARK = "pytest.mark." + "local"
+
+
+def test_the_tier_collects_only_the_modules_that_mark_a_test_of_its_marker(tmp_path):
     """A whole-`tests` run imported every module first, and an `importorskip` of an extra
     the static checkout lacks (lightgbm, plotly) was a collection skip, which failed the
     scheduled run although no test of that module is in the tier."""
     script = load_script()
     tests = tmp_path / "tests"
     (tests / "sub").mkdir(parents=True)
-    (tests / "test_db.py").write_text("pytestmark = pytest.mark.local\n", encoding="utf-8")
-    (tests / "sub" / "test_one.py").write_text("@pytest.mark.local\ndef test_x(): ...\n")
+    (tests / "test_db.py").write_text(f"pytestmark = {LOCAL_MARK}\n", encoding="utf-8")
+    (tests / "sub" / "test_one.py").write_text(f"@{LOCAL_MARK}\ndef test_x(): ...\n")
+    (tests / "test_pg.py").write_text("pytestmark = pytest.mark.ci_e2e\n", encoding="utf-8")
     (tests / "test_ml.py").write_text('pytest.importorskip("lightgbm")\n', encoding="utf-8")
-    (tests / "helper.py").write_text("pytest.mark.local\n", encoding="utf-8")
+    (tests / "helper.py").write_text(f"{LOCAL_MARK}\n", encoding="utf-8")
     assert script.tier_modules(tmp_path) == ["tests/sub/test_one.py", "tests/test_db.py"]
+    assert script.tier_modules(tmp_path, "ci_e2e") == ["tests/test_pg.py"]
 
 
 def test_a_tree_that_marks_nothing_still_runs_tests_and_reports_nothing_ran(tmp_path):
     (tmp_path / "tests").mkdir()
     assert load_script().tier_modules(tmp_path) == ["tests"]
+    assert load_script().tier_modules(tmp_path, "ci_e2e") == ["tests"]
 
 
 def test_the_db_container_is_started_before_pytest(e2e, capsys):
@@ -136,6 +218,16 @@ def test_the_db_container_is_started_before_pytest(e2e, capsys):
     assert code == 0
     assert seen[0] == ["docker", "compose", "up", "-d", "--wait", "db"]
     assert seen[1][:2] == ["uv", "run"]
+    assert "docker" not in capsys.readouterr().out.split("report in")[0]
+
+
+def test_a_caller_that_provides_the_database_gets_no_compose_db(e2e, capsys):
+    """CI's `E2E` job sets `DATABASE_URL` at its service container: a compose `db` there
+    would be a second server nobody reads, on a runner with no `.env`."""
+    env = {e2e.DB_URL_VAR: "postgresql+psycopg://u@127.0.0.1:5432/x"}
+    code, seen = run_e2e(e2e, junit(passed()), env=env, argv=["--ci"], docker="docker")
+    assert code == 0
+    assert [cmd[0] for cmd in seen] == ["uv"]
     assert "docker" not in capsys.readouterr().out.split("report in")[0]
 
 
