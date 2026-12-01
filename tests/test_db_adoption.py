@@ -7,12 +7,14 @@ apt-finder's housing data, and without a filter the next ``revision --autogenera
 have proposed creating it in the trading database.
 """
 
+import sqlalchemy as sa
 from data_lake.db import models as lake_models
 
 from ibkr_trader.db.adoption import (
     ADOPTED_LAKE_TABLES,
     ADOPTED_TABLES,
     FOREIGN_LAKE_TABLES,
+    TIMESCALE_INDEXES,
     include_object,
 )
 from ibkr_trader.db.models import LAKE_TABLES, TRADING_TABLES, Base
@@ -72,6 +74,33 @@ def test_columns_and_indexes_inherit_their_tables_decision():
 
     for index in listings.indexes:
         assert not include_object(index, index.name, "index", False, None)
+
+
+def _bars_copy() -> sa.Table:
+    """`price_bars` on a metadata of its own: an `Index` built on a column joins its table."""
+    return Base.metadata.tables["price_bars"].to_metadata(sa.MetaData())
+
+
+def test_timescales_own_time_index_is_never_proposed_for_removal():
+    """`create_hypertable` adds `price_bars_ts_idx`, which no model declares: autogenerate
+    against the `db` image proposed dropping it, and the e2e tier's `alembic check` failed."""
+    bars = _bars_copy()
+    reflected = sa.Index("price_bars_ts_idx", bars.c.ts)
+    assert "price_bars_ts_idx" in TIMESCALE_INDEXES
+    assert not include_object(reflected, "price_bars_ts_idx", "index", True, None)
+
+
+def test_a_declared_index_of_a_timescale_name_is_still_compared():
+    bars = _bars_copy()
+    declared = sa.Index("price_bars_ts_idx", bars.c.ts)
+    assert include_object(declared, "price_bars_ts_idx", "index", False, None)
+    assert include_object(declared, "price_bars_ts_idx", "index", True, declared)
+
+
+def test_other_reflected_indexes_on_an_adopted_table_are_still_compared():
+    bars = _bars_copy()
+    other = sa.Index("price_bars_close_idx", bars.c.close)
+    assert include_object(other, "price_bars_close_idx", "index", True, None)
 
 
 def test_a_new_foreign_table_is_excluded_the_moment_it_is_classified():
