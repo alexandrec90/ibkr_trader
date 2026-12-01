@@ -54,17 +54,24 @@ def e2e(monkeypatch, tmp_path) -> ModuleType:
     return script
 
 
-def run_e2e(script, report: str | None, code: int = 0, env=None, argv=()) -> tuple[int, list]:
-    """`main` over a fake pytest that writes `report`; `(exit code, argvs it was given)`."""
+def run_e2e(
+    script, report: str | None, code: int = 0, env=None, argv=(), docker: str = ""
+) -> tuple[int, list]:
+    """`main` over a fake pytest that writes `report`; `(exit code, argvs it was given)`.
+
+    `docker=""` is "not on PATH", so only pytest is run unless a test names a docker.
+    """
     seen = []
 
     def runner(cmd, **kwargs):
         seen.append(cmd)
+        if cmd[0] == docker:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if report is not None:
             script.REPORT.write_text(report, encoding="utf-8")
         return SimpleNamespace(returncode=code, stdout="pytest said\n", stderr="")
 
-    return script.main(list(argv), runner=runner, env=env or {}), seen
+    return script.main(list(argv), runner=runner, env=env or {}, docker=docker), seen
 
 
 def _collect(*extra: str) -> subprocess.CompletedProcess[str]:
@@ -143,7 +150,8 @@ def test_the_pr_gate_runs_the_ci_tier_on_the_default_branch_only():
 
 
 def test_the_e2e_job_syncs_every_extra_the_check_job_does():
-    """`--ci` collects all of tests/, so a module-level importorskip is a collection skip,
+    """`--ci` collects all of tests/ when no module marks the tier (and a named id may sit
+    in any module), so a module-level importorskip is a collection skip,
     and under DEVKIT_E2E a skip is red. The first E2E job synced only `ui` and went red on
     six modules (duckdb, plotly, alphalens, lightgbm): the two sync lines must match."""
     gate = (REPO_ROOT / ".github" / "workflows" / "pr-gate.yml").read_text(encoding="utf-8")
@@ -168,8 +176,98 @@ def test_the_tier_installs_the_ui_extra_and_leaves_the_lock_and_venv_alone():
         "pytest",
     ]
     assert argv[argv.index("-m", 9) + 1] == "local"
-    assert "tests" in argv
     assert "--junitxml=report.xml" in argv
+
+
+def test_the_ci_tier_collects_its_own_module_alone():
+    argv = load_script().pytest_argv(Path("report.xml"), marker="ci_e2e")
+    assert argv[argv.index("-m", 9) + 1] == "ci_e2e"
+    assert TIER_TEST in argv and "tests" not in argv
+
+
+# Spelled apart, so this file is not itself a module that marks a test `local`.
+LOCAL_MARK = "pytest.mark." + "local"
+
+
+def test_the_tier_collects_only_the_modules_that_mark_a_test_of_its_marker(tmp_path):
+    """A whole-`tests` run imported every module first, and an `importorskip` of an extra
+    the static checkout lacks (lightgbm, plotly) was a collection skip, which failed the
+    scheduled run although no test of that module is in the tier."""
+    script = load_script()
+    tests = tmp_path / "tests"
+    (tests / "sub").mkdir(parents=True)
+    (tests / "test_db.py").write_text(f"pytestmark = {LOCAL_MARK}\n", encoding="utf-8")
+    (tests / "sub" / "test_one.py").write_text(f"@{LOCAL_MARK}\ndef test_x(): ...\n")
+    (tests / "test_pg.py").write_text("pytestmark = pytest.mark.ci_e2e\n", encoding="utf-8")
+    (tests / "test_ml.py").write_text('pytest.importorskip("lightgbm")\n', encoding="utf-8")
+    (tests / "helper.py").write_text(f"{LOCAL_MARK}\n", encoding="utf-8")
+    assert script.tier_modules(tmp_path) == ["tests/sub/test_one.py", "tests/test_db.py"]
+    assert script.tier_modules(tmp_path, "ci_e2e") == ["tests/test_pg.py"]
+
+
+def test_a_tree_that_marks_nothing_still_runs_tests_and_reports_nothing_ran(tmp_path):
+    (tmp_path / "tests").mkdir()
+    assert load_script().tier_modules(tmp_path) == ["tests"]
+    assert load_script().tier_modules(tmp_path, "ci_e2e") == ["tests"]
+
+
+def test_the_db_container_is_started_before_pytest(e2e, capsys):
+    """A Docker reset left no `db` container, and the nightly run on an idle PC had nobody
+    to start one: every tier test failed on `nothing accepts connections on 5433`."""
+    code, seen = run_e2e(e2e, junit(passed()), docker="docker")
+    assert code == 0
+    assert seen[0] == ["docker", "compose", "up", "-d", "--wait", "db"]
+    assert seen[1][:2] == ["uv", "run"]
+    assert "docker" not in capsys.readouterr().out.split("report in")[0]
+
+
+def test_a_caller_that_provides_the_database_gets_no_compose_db(e2e, capsys):
+    """CI's `E2E` job sets `DATABASE_URL` at its service container: a compose `db` there
+    would be a second server nobody reads, on a runner with no `.env`."""
+    env = {e2e.DB_URL_VAR: "postgresql+psycopg://u@127.0.0.1:5432/x"}
+    code, seen = run_e2e(e2e, junit(passed()), env=env, argv=["--ci"], docker="docker")
+    assert code == 0
+    assert [cmd[0] for cmd in seen] == ["uv"]
+    assert "docker" not in capsys.readouterr().out.split("report in")[0]
+
+
+def test_a_db_that_would_not_start_is_named_and_the_tests_still_run(e2e, capsys):
+    def runner(cmd, **kwargs):
+        if cmd[0] == "docker":
+            return SimpleNamespace(returncode=1, stdout="", stderr="daemon is not running\n")
+        e2e.REPORT.write_text(junit(passed()), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    assert e2e.main([], runner=runner, env={}, docker="docker") == 0
+    out = capsys.readouterr().out
+    assert "docker compose exited 1 starting db: daemon is not running" in out
+
+
+def test_db_argv_waits_for_the_compose_db_to_be_healthy():
+    assert load_script().db_argv("d.exe") == ["d.exe", "compose", "up", "-d", "--wait", "db"]
+
+
+def test_start_db_runs_compose_from_the_root_and_reports_only_a_failure(tmp_path):
+    script = load_script()
+    calls = []
+
+    def runner(cmd, **kwargs):
+        calls.append((cmd, kwargs["cwd"]))
+        return SimpleNamespace(returncode=int(cmd[0] == "bad"), stdout="out\n", stderr="")
+
+    assert script.start_db(runner, "docker", tmp_path) == []
+    assert calls == [(script.db_argv("docker"), tmp_path)]
+    assert script.start_db(runner, "bad", tmp_path) == [
+        "e2e: docker compose exited 1 starting db: out"
+    ]
+    assert script.start_db(runner, None, tmp_path)[0].startswith("e2e: docker is not on PATH")
+    assert len(calls) == 2
+
+
+def test_no_docker_on_path_is_said_and_starts_nothing(e2e, capsys):
+    _, seen = run_e2e(e2e, junit(passed()))
+    assert len(seen) == 1
+    assert "docker is not on PATH" in capsys.readouterr().out
 
 
 def test_a_tree_with_no_venv_runs_without_the_sessions_no_sync(tmp_path):

@@ -30,6 +30,17 @@ FastAPI app, which the `ui` extra installs, and a checkout's `.venv` need not ho
 are; `--frozen` because the pass requires this checkout free of tracked edits, and
 `uv run` would otherwise be free to rewrite `uv.lock`.
 
+**It collects only the modules that carry the marker.** A whole-`tests` run imports every
+module before `-m` deselects anything, so a module that `importorskip`s an extra the
+checkout's `.venv` lacks (`ml`, `report`, `archive`) was reported as a collection skip,
+and a skip fails the scheduled run although none of its tests is in the tier.
+
+**It starts the `db` container first** (`docker compose up -d --wait db`, idempotent),
+unless `DATABASE_URL` is set: then the caller provides the database, as CI's `E2E` job
+does with its service container. A run on an idle PC has nobody to start it: a Docker
+reset that left the container gone turned the whole tier red with "nothing accepts
+connections on 127.0.0.1:5433". Without docker the tests' own failure names what is missing.
+
 Stdlib only, for `.claude/rules/task-scripts.md`'s reason: the caller may be the machine's
 Python, not this project's. The junit report stays in `logs/e2e-junit.xml`.
 
@@ -42,6 +53,7 @@ Usage:
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -57,6 +69,10 @@ ENV_FLAG = "DEVKIT_E2E"
 MARKER = "local"
 CI_MARKER = "ci_e2e"
 CI_FLAG = "--ci"
+# The compose service the tier's tests connect to.
+DB_SERVICE = "db"
+# Set by whoever already provides the database, CI's service container included.
+DB_URL_VAR = "DATABASE_URL"
 # uv's switch for "run in the environment as it stands".
 NO_SYNC = "UV_NO_SYNC"
 
@@ -142,8 +158,52 @@ def verdict(
     return code, lines
 
 
+def tier_modules(root: Path, marker: str = MARKER) -> list[str]:
+    """The test modules under `root/tests` that mark a test `marker`, as relative paths.
+
+    A module puts a test in the tier with `pytestmark = pytest.mark.<marker>` or the
+    decorator. `["tests"]` when none does, so the run still reports "no test executed".
+    """
+    text = f"mark.{marker}"
+    found = sorted(
+        path.relative_to(root).as_posix()
+        for path in (root / "tests").rglob("test_*.py")
+        if text in path.read_text(encoding="utf-8", errors="replace")
+    )
+    return found or ["tests"]
+
+
+def db_argv(docker: str) -> list[str]:
+    """The command that starts the tier's database and waits for it to be healthy. Pure."""
+    return [docker, "compose", "up", "-d", "--wait", DB_SERVICE]
+
+
+def start_db(
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+    docker: str | None,
+    root: Path,
+) -> list[str]:
+    """Start the `db` container; the lines to print about it (none when it came up)."""
+    if docker is None:
+        return ["e2e: docker is not on PATH; the db container was not started"]
+    done = runner(
+        db_argv(docker),
+        cwd=root,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        creationflags=NO_WINDOW,
+    )
+    if done.returncode == 0:
+        return []
+    said = _first_line(f"{done.stderr or ''}\n{done.stdout or ''}")
+    return [f"e2e: docker compose exited {done.returncode} starting {DB_SERVICE}: {said}"]
+
+
 def pytest_argv(report: Path, named: Sequence[str] = (), marker: str = MARKER) -> list[str]:
-    """The argv to run. Pure. `-m` comes after `addopts`, so it replaces their deselection."""
+    """The argv to run. Pure but for `tier_modules`' reads. `-m` comes after `addopts`, so
+    it replaces their deselection."""
     return [
         "uv",
         "run",
@@ -154,7 +214,7 @@ def pytest_argv(report: Path, named: Sequence[str] = (), marker: str = MARKER) -
         "python",
         "-m",
         "pytest",
-        *(named or ["tests"]),
+        *(named or tier_modules(REPO_ROOT, marker)),
         "-m",
         marker,
         "--tb=short",
@@ -190,10 +250,15 @@ def main(
     argv: list[str] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     env: Mapping[str, str] = os.environ,
+    docker: str | None = None,
 ) -> int:
     marker, named = split_args(sys.argv[1:] if argv is None else argv)
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.unlink(missing_ok=True)
+    if not env.get(DB_URL_VAR):
+        found = shutil.which("docker") if docker is None else docker
+        for line in start_db(runner, found or None, REPO_ROOT):
+            print(_printable(line), flush=True)
     # Captured and re-printed rather than inherited: a window-less child that captures
     # nothing writes to its hidden console, not to the pipe the pass reads.
     done = runner(

@@ -234,7 +234,8 @@ jobs:
 
       - name: Sync environment (locked, dev group + optional extras)
         # Every extra the `check` job syncs, not just the `ui` the tier drives: `--ci`
-        # collects all of tests/, and a module-level importorskip (duckdb, plotly,
+        # collects all of tests/ when no module marks the tier, and a module-level
+        # importorskip (duckdb, plotly,
         # alphalens, lightgbm) is a collection skip, which DEVKIT_E2E turns red.
         # tests/test_e2e_script.py holds the two sync lines equal.
         run: uv sync --locked --extra ml --extra tracking --extra archive --extra research --extra sentiment --extra report --extra ui
