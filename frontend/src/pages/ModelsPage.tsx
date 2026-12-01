@@ -177,8 +177,8 @@ function ModelCard({ model }: { model: TrainedModel | null | undefined }) {
   if (model === null) {
     return (
       <p className="empty">
-        No trained model yet. Run <code>ibkr-trader train run</code>; its walk-forward ICs show
-        up here.
+        No trained model yet. Run <a href="#/tasks?task=train-run">Model: train</a> on the Tasks
+        tab; its walk-forward ICs show up here.
       </p>
     )
   }
@@ -314,14 +314,15 @@ export function ModelsPage() {
         <h2>Backtest leaderboard</h2>
         <p className="sub">
           Every persisted <code>backtest_runs</code> row. Click a column to sort; tick runs to
-          compare. New runs come from the <em>Backtest: Run</em> task or{' '}
-          <code>ibkr-trader backtest run</code>.
+          compare. New runs come from the{' '}
+          <a href="#/tasks?task=backtest-run">Backtest: run</a> task.
         </p>
         {runs.error && <p className="error">{runs.error}</p>}
         {runs.data?.length === 0 && (
           <p className="empty">
-            No backtest runs in the database yet. Run <code>ibkr-trader backtest run</code> or{' '}
-            <code>backtest lab</code>, then reload.
+            No backtest runs in the database yet. Run{' '}
+            <a href="#/tasks?task=backtest-run">Backtest: run</a> or{' '}
+            <a href="#/tasks?task=backtest-oos">Backtest: OOS</a> on the Tasks tab, then come back.
           </p>
         )}
         {runs.data && runs.data.length > 0 && (

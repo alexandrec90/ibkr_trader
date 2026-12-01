@@ -72,9 +72,157 @@ def test_no_task_can_reach_the_paper_trading_loop():
             assert "paper" not in param.choices, spec.id
 
 
+def _filled(spec: TaskSpec) -> dict[str, str]:
+    """A value for each required parameter that has no default; the page asks for those."""
+    sample = {"date": "2026-01-01", "text": "x"}
+    return {p.name: sample[p.kind] for p in spec.params if p.required and not p.default}
+
+
 def test_every_default_is_a_valid_value():
     for spec in CATALOG:
-        spec.command({})  # raises TaskError on a default its own Param refuses
+        spec.command(_filled(spec))  # raises TaskError on a default its own Param refuses
+
+
+def test_a_required_value_without_a_default_must_be_entered():
+    with pytest.raises(TaskError, match="Message is required"):
+        TASKS["db-revision"].command({})
+    with pytest.raises(TaskError, match="Window end is required"):
+        TASKS["train-run"].command({})
+
+
+# ---- coverage: every ad hoc script and CLI command is runnable from the page -------------
+
+#: Scripts under scripts/ that have no catalog entry, and why. Anything else must have one.
+SCRIPTS_NOT_IN_CATALOG = {
+    "ui-task.py": "starts this UI",
+    "ingest_fmp_tickers.py": "run by ingest-task.py's batch modes",
+    "log-wrap.py": "a wrapper the other scripts call",
+    "task-artifact-runner.py": "a wrapper the other scripts call",
+    "devkit_manifest.py": "agent/CI tooling",
+    "green-ref.py": "agent/CI tooling",
+    "handoff.py": "agent/CI tooling",
+    "land.py": "agent/CI tooling",
+    "land_check.py": "agent/CI tooling",
+    "lint-all.py": "agent/CI tooling",
+    "merge-dependabot-prs.py": "agent/CI tooling",
+    "project_dependabot.py": "agent/CI tooling",
+    "project_settings.py": "agent/CI tooling",
+    "reorder-todo.py": "agent/CI tooling",
+    "report-workflow-failure.py": "agent/CI tooling",
+    "run-tests.py": "agent/CI tooling",
+    "ship.py": "agent/CI tooling",
+    "sync-codex-context.py": "agent/CI tooling",
+    "sync-codex-hooks.py": "agent/CI tooling",
+    "sync-devkit.py": "agent/CI tooling",
+    "task_branch.py": "agent/CI tooling",
+    "tidy-main.py": "agent/CI tooling",
+}
+
+#: `ibkr-trader` commands with no catalog entry of their own, and why.
+COMMANDS_NOT_IN_CATALOG = {
+    **{
+        f"paper {name}": "the UI places no orders (owner's call)"
+        for name in ("plan", "rebalance", "sync", "cancel", "halt", "resume")
+    },
+    "serve": "long-running; the start-scheduler task runs it in its container",
+    "ui": "is this page",
+    "archive query": "free-form SQL",
+    "archive bars": "run-job archive_bars",
+    "archive raw": "run-job archive_raw",
+    "report": "report task (report-task.py results)",
+    "backtest run": "backtest-run task (backtest-task.py)",
+    "backtest oos": "backtest-oos task (backtest-task.py)",
+    "backtest lab": "report-lab task (report-task.py lab)",
+    "backtest factor-report": "report task (report-task.py factor)",
+    "snapshot run": "snapshot-monthly task",
+    "questrade check": "questrade-check task (questrade-task.py)",
+    "questrade plan": "the Orders page",
+    **{
+        f"ingest {name}": "run-job, or the ingest task (ingest-task.py)"
+        for name in (
+            "macro",
+            "earnings-calendar",
+            "buybacks",
+            "news",
+            "finnhub-news",
+            "finnhub-backfill",
+            "ipo",
+            "index-membership",
+            "index-prices",
+            "ipo-prices",
+            "social",
+            "trends",
+            "prices",
+            "fundamentals",
+            "fx",
+        )
+    },
+}
+
+
+def _cli_commands() -> set[str]:
+    import click
+    import typer
+
+    from ibkr_trader.cli import app
+
+    found: set[str] = set()
+
+    def walk(command: click.Command, prefix: str) -> None:
+        if isinstance(command, click.Group):
+            for name, sub in command.commands.items():
+                walk(sub, f"{prefix} {name}".strip())
+        else:
+            found.add(prefix)
+
+    walk(typer.main.get_command(app), "")
+    return found
+
+
+def test_every_script_is_in_the_catalog_or_says_why_not():
+    scripts = {p.name for p in (REPO_ROOT / "scripts").glob("*.py")}
+    run = {
+        Path(part).name for spec in CATALOG for part in spec.argv if part.startswith("scripts/")
+    }
+    missing = scripts - run - set(SCRIPTS_NOT_IN_CATALOG)
+    assert not missing, f"add a catalog entry (or a reason here) for: {sorted(missing)}"
+    assert not set(SCRIPTS_NOT_IN_CATALOG) - scripts, "a listed script no longer exists"
+    assert not set(SCRIPTS_NOT_IN_CATALOG) & run, "a listed script has an entry now"
+
+
+def test_every_cli_command_is_in_the_catalog_or_says_why_not():
+    commands = _cli_commands()
+    cli = tuple(tasks.CLI)
+    run = {
+        " ".join(p for p in spec.argv[len(cli) :] if not p.startswith("-"))
+        for spec in CATALOG
+        if spec.argv[: len(cli)] == cli
+    }
+    missing = commands - run - set(COMMANDS_NOT_IN_CATALOG)
+    assert not missing, f"add a catalog entry (or a reason here) for: {sorted(missing)}"
+    assert not set(COMMANDS_NOT_IN_CATALOG) - commands, "a listed command no longer exists"
+
+
+def test_new_entries_build_the_documented_command_lines():
+    cli = [sys.executable, "-m", "ibkr_trader.cli"]
+    assert TASKS["train-run"].command({"end": "2026-11-30"}) == [
+        *cli,
+        *("train", "run", "--start", "2015-01-01", "--end", "2026-11-30"),
+    ]
+    assert TASKS["backtest-compare"].command({"sort_by": "cagr"}) == [
+        *cli,
+        *("backtest", "compare", "--sort-by", "cagr"),
+    ]
+    assert TASKS["db-revision"].command({"message": "add_index"}) == [
+        sys.executable,
+        "scripts/db-revision.py",
+        "-m",
+        "add_index",
+    ]
+    assert TASKS["archive-restore-bars"].command({"start": "2020-01-01", "end": "2020-12-31"})[
+        -4:
+    ] == ["--start", "2020-01-01", "--end", "2020-12-31"]
+    assert TASKS["report"].command({"view": "models"})[-1] == "models"
 
 
 def test_the_monthly_snapshot_runs_the_snapshot_script_with_its_scope():
