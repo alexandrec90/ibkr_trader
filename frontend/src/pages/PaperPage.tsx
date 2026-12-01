@@ -260,8 +260,9 @@ export function PaperPage() {
         {shadow.data &&
           (shadow.data.books.length === 0 ? (
             <p className="empty">
-              No forward snapshots yet. Run the <em>Snapshot: Run Monthly</em> task (
-              <code>ibkr-trader snapshot run</code>) to record the first decisions.
+              No forward snapshots yet. Run{' '}
+              <a href="#/tasks?task=snapshot-monthly">Snapshot: Run Monthly</a> on the Tasks tab
+              to record the first decisions.
             </p>
           ) : (
             <Performance shadow={shadow.data} slots={slots} />

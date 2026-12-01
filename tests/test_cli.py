@@ -2382,3 +2382,39 @@ def test_notify_test_sends_at_default_priority_not_the_alert_one(monkeypatch, ca
     cli.notify_test()
     assert priorities == ["default"]
     assert "check your phone" in capsys.readouterr().out
+
+
+def _patch_job_catalog(monkeypatch, jobs):
+    from ibkr_trader import scheduler
+
+    monkeypatch.setattr(scheduler, "job_catalog", lambda settings=None: jobs)
+
+
+def test_run_job_without_a_label_lists_the_jobs(monkeypatch, capsys):
+    _patch_job_catalog(monkeypatch, {"prices": lambda: 1, "macro": lambda: 2})
+    cli.run_job("")
+    assert capsys.readouterr().out.split() == ["macro", "prices"]
+
+
+def test_run_job_runs_the_named_job_once_and_prints_its_result(monkeypatch, capsys):
+    calls = []
+    _patch_job_catalog(monkeypatch, {"prices": lambda: calls.append(1) or 42})
+    cli.run_job("prices")
+    assert calls == [1]
+    assert "prices: 42" in capsys.readouterr().out
+
+
+def test_run_job_refuses_an_unknown_label_and_names_the_known_ones(monkeypatch):
+    _patch_job_catalog(monkeypatch, {"prices": lambda: 1})
+    with pytest.raises(typer.BadParameter, match="no job 'nope'; one of: prices"):
+        cli.run_job("nope")
+
+
+def test_run_job_lets_a_failing_job_raise_instead_of_swallowing_it(monkeypatch):
+    def boom():
+        raise RuntimeError("provider down")
+
+    _patch_job_catalog(monkeypatch, {"prices": boom})
+    result = runner.invoke(cli.app, ["run-job", "prices"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, RuntimeError)

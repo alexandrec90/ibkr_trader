@@ -178,8 +178,12 @@ Prefer `stop` over `down` so the `pgdata` volume and its schema survive.
   decisions. `web/views.py` is DB-in/JSON-out and fastapi-free; `web/app.py` routes to it
   and serves the built `frontend/dist` (Vite + React, devkit's `[frontend]` tier, which
   vendors `frontend/src/worktreePort.ts`). Loopback only and foreground like the MLflow
-  viewer: the resident Streamlit dashboard was retired for RAM. Its one action, `POST
-  /api/plan`, goes through `advisory.service` and never transmits an order.
+  viewer: the resident Streamlit dashboard was retired for RAM. `POST /api/plan` goes
+  through `advisory.service`; the Tasks page (`web/tasks.py`) runs the entries of a fixed
+  `CATALOG` — the `scripts/*-task.py` scripts, CLI commands, and any `serve` job once via
+  `ibkr-trader run-job` — one at a time, as argument lists with validated values. Neither
+  transmits an order: the catalog leaves the paper-trading loop out
+  (`tests/test_web_tasks.py` holds that), and a new script worth a click gets a catalog entry.
 - `src/ibkr_trader/backtest/` — engine (costs are first-class, no look-ahead) + metrics.
   DB only, no network.
 - `src/ibkr_trader/execution/` — `Broker` ABC → `IbkrBroker` (ib_async), `risk.py` pre-trade

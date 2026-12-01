@@ -1398,6 +1398,39 @@ def _add_staggered(scheduler: BlockingScheduler, pending: Sequence[_PendingJob])
             _add_interval_job(scheduler, guarded, job_id, cadence, first_run)
 
 
+def _register_all(register: Callable[..., None], settings: Settings) -> None:
+    """Every job `serve` runs, through ``register`` — the one list `build_scheduler` and
+    `job_catalog` both read, so a job added to `serve` is runnable on demand too."""
+    _register_text_jobs(register, settings)
+    _register_market_data_jobs(register, settings)
+    _register_archive_jobs(register, settings)
+    _register_gateway_job(register, settings)
+    _register_paper_job(register, settings)
+    _register_snapshot_job(register)
+    _register_ipo_jobs(register, settings)
+    _register_event_jobs(register, settings)
+
+
+def job_catalog(settings: Settings | None = None) -> dict[str, Callable[[], object]]:
+    """Every `serve` job by its health label, unguarded and unscheduled (`run-job`).
+
+    Unguarded on purpose: a job run by hand should fail loudly, with its exit code, rather
+    than be swallowed and recorded like a scheduled run. Nothing is written to the health
+    artifact either — that file describes the scheduler, and this is not it.
+    """
+    from ibkr_trader.lake import configure_lake
+
+    configure_lake()
+    settings = settings or get_settings()
+    jobs: dict[str, Callable[[], object]] = {}
+
+    def collect(job_id: str, label: str, job: Callable[[], object], **_: object) -> None:
+        jobs[label] = job
+
+    _register_all(collect, settings)
+    return jobs
+
+
 def build_scheduler(
     settings: Settings | None = None,
     scheduler: BlockingScheduler | None = None,
@@ -1446,14 +1479,7 @@ def build_scheduler(
         if start_now and _daily_catch_up_due(label, at, now=now):
             pending.append((guarded, f"{job_id}_catch_up", DateTrigger(run_date=now), now))
 
-    _register_text_jobs(register, settings)
-    _register_market_data_jobs(register, settings)
-    _register_archive_jobs(register, settings)
-    _register_gateway_job(register, settings)
-    _register_paper_job(register, settings)
-    _register_snapshot_job(register)
-    _register_ipo_jobs(register, settings)
-    _register_event_jobs(register, settings)
+    _register_all(register, settings)
     _add_staggered(scheduler, pending)
     # A job this build no longer registers (renamed or retired) would keep its seeded
     # interval and read `stale` forever, holding `ibkr-trader health` red.

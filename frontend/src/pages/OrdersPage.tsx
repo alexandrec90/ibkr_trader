@@ -108,8 +108,9 @@ function PlanForm({
   if (!strategies.length) {
     return (
       <p className="empty">
-        No strategy has a forward snapshot yet, so there is no target book to plan from. Run the{' '}
-        <em>Snapshot: Run Monthly</em> task (<code>ibkr-trader snapshot run</code>) first.
+        No strategy has a forward snapshot yet, so there is no target book to plan from. Run{' '}
+        <a href="#/tasks?task=snapshot-monthly">Snapshot: Run Monthly</a> on the Tasks tab first;
+        the scheduler (<code>serve</code>) takes one each month on its own while it runs.
       </p>
     )
   }

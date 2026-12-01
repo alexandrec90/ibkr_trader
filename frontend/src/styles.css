@@ -357,6 +357,23 @@ button:disabled {
   font-weight: 600;
 }
 
+pre.log {
+  background: var(--surface-2);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 0;
+  max-height: 480px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.task-description {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 .tooltip {
   background: var(--surface);
   border: 1px solid var(--border);
