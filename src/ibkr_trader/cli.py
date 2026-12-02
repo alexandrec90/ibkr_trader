@@ -2020,6 +2020,53 @@ def notify_test():
     typer.echo(f"sent to {settings.ntfy_server}; check your phone")
 
 
+def _health_stamp(value) -> str:
+    """`2026-08-04T22:28:45.608831+00:00` -> `2026-08-04 22:28:45` (the column is 20 wide)."""
+    from datetime import datetime
+
+    if not value:
+        return "never"
+    try:
+        return datetime.fromisoformat(str(value)).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return str(value)[:19]
+
+
+def _health_table(jobs: dict, ignored: set[str], now) -> tuple[list[str], list[str]]:
+    """`health`'s table, then each unhealthy job's error in full; and the unhealthy jobs.
+
+    The table's column cuts an error at 70 characters, which once left only
+    `EndpointConnectionError: Could not connect to the endpoint URL: "http:` -- the host it
+    could not reach cut off, in the one line the collectors' log keeps of it. So each
+    unhealthy job's error is said again below the table, whole.
+    """
+    from ibkr_trader import job_health
+
+    lines = [
+        f"{'job':<18}{'status':<20}{'last success':<21}{'last wrote':<21}"
+        f"{'runs':>6}{'fails':>7}  last result/error"
+    ]
+    unhealthy: list[str] = []
+    for name, entry in sorted(jobs.items()):
+        status = job_health.status_for(entry, now=now)
+        healthy = status in job_health.HEALTHY
+        if not healthy and name not in ignored:
+            unhealthy.append(name)
+        detail = entry.get("last_error") or entry.get("last_result") or ""
+        mark = " (ignored)" if name in ignored and not healthy else ""
+        lines.append(
+            f"{name:<18}{status + mark:<20}{_health_stamp(entry.get('last_success')):<21}"
+            f"{_health_stamp(entry.get('last_wrote')):<21}"
+            f"{entry.get('runs', 0):>6}{entry.get('failures', 0):>7}  {str(detail)[:70]}"
+        )
+    lines += [
+        f"{name} error: {jobs[name]['last_error']}"
+        for name in unhealthy
+        if jobs[name].get("last_error")
+    ]
+    return lines, unhealthy
+
+
 @app.command()
 def health(
     artifact: str = typer.Option("", help="health artifact path (default: from Settings)"),
@@ -2063,35 +2110,11 @@ def health(
         typer.echo(f"{path}: no jobs recorded yet")
         raise typer.Exit(code=1)
 
-    def stamp(value):
-        """`2026-08-04T22:28:45.608831+00:00` -> `2026-08-04 22:28:45` (the column is 20 wide)."""
-        if not value:
-            return "never"
-        try:
-            return datetime.fromisoformat(str(value)).strftime("%Y-%m-%d %H:%M:%S")
-        except ValueError:
-            return str(value)[:19]
-
-    now = datetime.now(UTC)
     ignored = {name.strip() for name in ignore if name.strip()}
     typer.echo(f"health artifact: {path} (written {payload.get('written_at', '?')})")
-    typer.echo(
-        f"{'job':<18}{'status':<20}{'last success':<21}{'last wrote':<21}"
-        f"{'runs':>6}{'fails':>7}  last result/error"
-    )
-    unhealthy: list[str] = []
-    for name, entry in sorted(jobs.items()):
-        status = job_health.status_for(entry, now=now)
-        healthy = status in job_health.HEALTHY
-        if not healthy and name not in ignored:
-            unhealthy.append(name)
-        detail = entry.get("last_error") or entry.get("last_result") or ""
-        mark = " (ignored)" if name in ignored and not healthy else ""
-        typer.echo(
-            f"{name:<18}{status + mark:<20}{stamp(entry.get('last_success')):<21}"
-            f"{stamp(entry.get('last_wrote')):<21}"
-            f"{entry.get('runs', 0):>6}{entry.get('failures', 0):>7}  {str(detail)[:70]}"
-        )
+    lines, unhealthy = _health_table(jobs, ignored, datetime.now(UTC))
+    for line in lines:
+        typer.echo(line)
 
     if unhealthy:
         typer.echo(f"\nunhealthy: {', '.join(unhealthy)}", err=True)
