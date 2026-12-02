@@ -185,12 +185,12 @@ class Settings(PaperTradingSettings):
     ipo_alert_stages: list[str] = ["filed", "expected", "priced", "withdrawn"]
     ipo_alert_ledger_file: str = "logs/ipo-alerts.json"
     # Market events (serve jobs, see scheduler._register_event_jobs), historical and upcoming.
-    # Yahoo corporate data -- earnings dates with EPS estimate/actual, dividends, splits, the
-    # announced next ex-dividend date, statements -- is ~11 throttled requests per symbol, so
-    # each daily run refreshes one slice and every tracked symbol comes round once per
-    # FUNDAMENTALS_ROTATION_DAYS.
-    poll_fundamentals_hours: int = 24
+    # Yahoo corporate data (earnings, dividends, splits, statements) is ~11 throttled requests
+    # a symbol: a day's slice (FUNDAMENTALS_ROTATION_DAYS) goes in runs of
+    # FUNDAMENTALS_BATCH_SYMBOLS (~20 min) that finish between restarts (`poll_fundamentals`).
+    poll_fundamentals_hours: int = 1
     fundamentals_rotation_days: int = 7
+    fundamentals_batch_symbols: int = 60
     # Finnhub's market-wide earnings calendar (free tier: a month back, upcoming ahead) catches
     # a re-dated report between rotations. Uses FINNHUB_KEY.
     poll_earnings_calendar_hours: int = 24

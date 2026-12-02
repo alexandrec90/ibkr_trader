@@ -56,6 +56,7 @@ def _settings(**overrides):
         ipo_prices_max_yahoo=60,
         poll_fundamentals_hours=24,
         fundamentals_rotation_days=7,
+        fundamentals_batch_symbols=1000,
         poll_earnings_calendar_hours=24,
         earnings_calendar_days_ahead=90,
         poll_macro_hours=24,
@@ -1930,6 +1931,59 @@ def test_poll_fundamentals_resumes_a_slice_a_restart_cut_short(monkeypatch, tmp_
 
     assert resumed == due[10:]
     assert total == len(due) - 10
+
+
+def test_poll_fundamentals_takes_the_slice_a_batch_per_run(monkeypatch, tmp_path):
+    """ibkr_trader 2026-11-07 to 2026-12-02: one run took the whole slice and recorded
+    nothing until its last symbol, so with restarts closer together than the slice took,
+    `fundamentals` read stale for 25 days while it was fetching. Each run now takes at most
+    a batch and ends, so a run is recorded every time one finishes."""
+    today = datetime(2026, 10, 10).date()
+    settings = _settings(
+        fundamentals_rotation_days=1,
+        fundamentals_batch_symbols=2,
+        scheduler_health_file=str(tmp_path / "health.json"),
+    )
+    symbols = ["AAPL", "AMZN", "GOOG", "MSFT", "NVDA"]
+
+    first = _fundamentals_fetch_recorder(monkeypatch, symbols)
+    assert scheduler.poll_fundamentals(settings, today=today) == 2
+    assert first == ["AAPL", "AMZN"]
+
+    second = _fundamentals_fetch_recorder(monkeypatch, symbols)
+    assert scheduler.poll_fundamentals(settings, today=today) == 2
+    assert second == ["GOOG", "MSFT"]
+
+    third = _fundamentals_fetch_recorder(monkeypatch, symbols)
+    assert scheduler.poll_fundamentals(settings, today=today) == 1
+    assert third == ["NVDA"]
+
+    # The day's slice is done: later runs that day succeed with nothing to fetch.
+    after = _fundamentals_fetch_recorder(monkeypatch, symbols)
+    assert scheduler.poll_fundamentals(settings, today=today) == 0
+    assert after == []
+
+
+def test_poll_fundamentals_batch_of_zero_still_takes_one_symbol(monkeypatch, tmp_path):
+    settings = _settings(
+        fundamentals_rotation_days=1,
+        fundamentals_batch_symbols=0,
+        scheduler_health_file=str(tmp_path / "health.json"),
+    )
+    fetched = _fundamentals_fetch_recorder(monkeypatch, ["AAPL", "MSFT"])
+
+    assert scheduler.poll_fundamentals(settings) == 1
+    assert fetched == ["AAPL"]
+
+
+def test_fundamentals_defaults_run_hourly_in_batches():
+    """The defaults are the fix: a run an hour, each short enough to finish between the
+    redeploys a merge-heavy day brings."""
+    from ibkr_trader.config import Settings
+
+    fields = Settings.model_fields
+    assert fields["poll_fundamentals_hours"].default == 1
+    assert fields["fundamentals_batch_symbols"].default == 60
 
 
 def test_poll_fundamentals_starts_a_new_days_slice_from_its_first_symbol(monkeypatch, tmp_path):
