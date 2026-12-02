@@ -1968,6 +1968,45 @@ def test_health_exits_nonzero_when_a_job_is_failing(tmp_path):
     assert "reddit" in _all_output(result)
 
 
+def test_health_says_a_failing_jobs_error_in_full_below_the_table(tmp_path):
+    """The table's column cuts an error at 70 characters, which cut the unreachable host
+    off `social`'s EndpointConnectionError; the line under the table carries all of it."""
+    said = (
+        "EndpointConnectionError: Could not connect to the endpoint URL: "
+        '"http://100.76.121.58:9000/raw/social"'
+    )
+    artifact = _health_artifact(
+        tmp_path,
+        {
+            "prices": {"interval": 86400, "ok": True},
+            "social": {"interval": 1800, "error": said},
+        },
+    )
+    result = runner.invoke(cli.app, ["health", "--artifact", str(artifact)])
+
+    assert result.exit_code == 1
+    assert f"social error: RuntimeError: {said}" in result.output
+    assert "prices error" not in result.output
+
+
+def test_health_table_repeats_only_an_unhealthy_unignored_jobs_error():
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
+    failing = {"last_error": "Boom: " + "x" * 100, "failures": 1, "runs": 1}
+    jobs = {"a": dict(failing), "b": dict(failing)}
+    lines, unhealthy = cli._health_table(jobs, {"b"}, now)
+    assert unhealthy == ["a"]
+    assert lines[-1] == f"a error: Boom: {'x' * 100}"
+    assert not any(line.startswith("b error:") for line in lines)
+
+
+def test_health_stamp_fits_the_column():
+    assert cli._health_stamp(None) == "never"
+    assert cli._health_stamp("2026-08-04T22:28:45.608831+00:00") == "2026-08-04 22:28:45"
+    assert cli._health_stamp("not a stamp at all, too long") == "not a stamp at all,"
+
+
 def test_health_ignore_excludes_a_known_broken_job_from_the_exit_code(tmp_path):
     """Reddit is awaiting API credentials; it must not mask the health of everything else."""
     artifact = _health_artifact(
