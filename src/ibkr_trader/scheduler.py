@@ -604,11 +604,16 @@ def poll_fundamentals(settings: Settings, today: date | None = None) -> int:
     Upcoming earnings dates are also caught daily by the market-wide Finnhub calendar, so a
     slice whose day was missed costs freshness, not coverage.
 
-    A slice is still two hours of calls (319 symbols on 2026-11-11), longer than `serve`
+    A slice is still hours of calls (319 symbols on 2026-11-11), longer than `serve`
     reliably lives between redeploys and engine restarts. So each symbol that lands is
-    recorded (``FUNDAMENTALS_PROGRESS_FILE``) and a run started later the same day fetches only
-    the rest: the restart's catch-up run finishes the slice instead of beginning it again, and
-    the job records a run at all.
+    recorded (``FUNDAMENTALS_PROGRESS_FILE``) and a run fetches only the rest of the day's
+    slice, and no more than ``fundamentals_batch_symbols`` of it: the job runs every
+    ``poll_fundamentals_hours`` and each run is short enough to finish between restarts.
+    Running the whole slice in one go, a run recorded nothing until its last symbol, so a day
+    with restarts closer together than the slice took recorded no run at all: `health` read
+    `fundamentals` stale from 2026-11-07 to 2026-12-02, while on that last morning 233 of
+    the day's 319 symbols had landed with no run recorded. Once
+    the day's slice is done, a run fetches nothing and returns 0.
     """
     from data_lake.ingestion.market.yahoo_common import tracked_yahoo_symbols
     from data_lake.ingestion.market.yahoo_fundamentals import YahooFundamentalsConnector
@@ -619,7 +624,8 @@ def poll_fundamentals(settings: Settings, today: date | None = None) -> int:
     due = rotation_slice(symbols, settings.fundamentals_rotation_days, day)
     progress = _fundamentals_progress_path(settings)
     done = _load_slice_progress(progress, day) & set(due)
-    todo = [symbol for symbol in due if symbol not in done]
+    remaining = [symbol for symbol in due if symbol not in done]
+    todo = remaining[: max(1, settings.fundamentals_batch_symbols)]
     connector = YahooFundamentalsConnector()
 
     def fetch(symbol: str) -> int:
@@ -631,12 +637,13 @@ def poll_fundamentals(settings: Settings, today: date | None = None) -> int:
     results, errors = _run_each(todo, fetch, "fundamentals poll failed for %s")
     total = sum(count for _, count in results)
     logger.info(
-        "fundamentals poll upserted %d rows across %d of %d symbols "
-        "(%d done earlier today, %d failed)",
+        "fundamentals poll upserted %d rows across %d of today's %d symbols "
+        "(%d done earlier today, %d left for later runs, %d failed)",
         total,
         len(todo),
-        len(symbols),
-        len(due) - len(todo),
+        len(due),
+        len(due) - len(remaining),
+        len(remaining) - len(todo),
         len(errors),
     )
     _fail_if_every_item_failed(
@@ -1181,7 +1188,8 @@ def _register_event_jobs(register: Callable[..., None], settings: Settings) -> N
 
     The calendars (one request or a handful each) fire on startup, so an upcoming date lands
     as soon as `serve` is up. The fundamentals rotation and the buybacks sweep walk the whole
-    tracked universe, so they wait for their slot like the archive jobs.
+    tracked universe, so they wait for their slot like the archive jobs; fundamentals does it
+    a batch an hour (`poll_fundamentals`).
     """
     register(
         "fundamentals_poll",
