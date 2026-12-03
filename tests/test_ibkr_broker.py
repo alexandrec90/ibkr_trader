@@ -329,6 +329,7 @@ def test_place_order_checks_risk_then_preflights_then_transmits(monkeypatch, db,
     assert fake.placed_order.account == PAPER
     assert fake.placed_order.orderType == "MKT"
     assert fake.placed_order.tif == "DAY"
+    assert fake.placed_order.orderRef == "ibkr_trader"
     (row,) = _orders(db)
     assert row.id == local_id
     assert row.environment == "paper"
@@ -482,6 +483,9 @@ def test_a_limit_order_carries_its_price(monkeypatch, db, tmp_path):
 
     assert fake.placed_order.orderType == "LMT"
     assert fake.placed_order.lmtPrice == 100.0
+    assert fake.placed_order.account == PAPER
+    assert fake.placed_order.tif == "DAY"
+    assert fake.placed_order.orderRef == "ibkr_trader"
     assert _orders(db)[0].raw["notional_cad"] == pytest.approx(10 * 100.0 * 1.4)
 
 

@@ -331,11 +331,22 @@ class IbkrBroker(Broker):
     def _build_order(self, request: OrderRequest, account_id: str) -> Any:
         from ib_async import LimitOrder, MarketOrder
 
-        common = {"account": account_id, "tif": "DAY", "orderRef": "ibkr_trader"}
+        # Spelled out, not splatted from a dict: ib_async 3 gives these factories typed
+        # keyword-only `algo`/`routing`/`adjust` parameters before `**kwargs`, and a
+        # `**dict[str, str]` cannot be shown to miss them.
         if request.order_type == "LMT":
             # RiskChecker has already refused a limit order without a positive price.
-            return LimitOrder(request.side, request.quantity, request.limit_price or 0.0, **common)
-        return MarketOrder(request.side, request.quantity, **common)
+            return LimitOrder(
+                request.side,
+                request.quantity,
+                request.limit_price or 0.0,
+                account=account_id,
+                tif="DAY",
+                orderRef="ibkr_trader",
+            )
+        return MarketOrder(
+            request.side, request.quantity, account=account_id, tif="DAY", orderRef="ibkr_trader"
+        )
 
     def _await_ack(self, trade: Any) -> None:
         ib = self._require_ib()
