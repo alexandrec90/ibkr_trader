@@ -163,6 +163,8 @@ addopts = '-m "not local and not ci_e2e" -p devkit_temproot'
 markers = [
   "local: needs this workstation (a live IB Gateway or login, say), not a runner; run by scripts/e2e.py",
   "ci_e2e: needs a TimescaleDB server, which the PR Gate's E2E job runs as a service container; run by scripts/e2e.py --ci",
+  "dashboard_e2e: the UI served over real HTTP (.claude/rules/dashboards.md); runs in the default suite",
+  "dashboard_perf: every page-load request within [dashboard] budget_ms while a worker writes; runs in the default suite",
 ]
 pythonpath = ["scripts/pytest-plugins"]
 testpaths = ["tests"]

@@ -17,8 +17,13 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+# Imported here, not inside the views that use them: signals.train costs about half a
+# second to import, and a lazy import made the first /api/model request pay it, over the
+# dashboard's request budget (tests/test_web_dashboard.py). The server pays it at start.
+from ibkr_trader.backtest.snapshot import snapshot_outcomes
 from ibkr_trader.dashboard import data as dash
 from ibkr_trader.db.models import Execution, Instrument, Order, StrategySnapshot
+from ibkr_trader.signals.train import load_latest_metadata
 
 #: Realization horizons the paper page scores forward snapshots over, in months.
 SHADOW_HORIZONS = (1, 3, 6, 12)
@@ -106,8 +111,6 @@ def backtest_curves(
 
 def trained_model(models_dir: Path) -> dict[str, Any] | None:
     """The latest ML artifact's identity and walk-forward ICs, or None before any training."""
-    from ibkr_trader.signals.train import load_latest_metadata
-
     try:
         metadata = load_latest_metadata(models_dir)
     except FileNotFoundError:
@@ -208,8 +211,6 @@ def shadow_performance(
     ``error`` carries the reason scoring was impossible (no XEQT bars) instead of raising,
     so the books still render beside it.
     """
-    from ibkr_trader.backtest.snapshot import snapshot_outcomes
-
     asof = asof or datetime.now(tz=UTC).date()
     result: dict[str, Any] = {"asof": asof.isoformat(), "horizons": [], "error": None}
     for months in horizons:
