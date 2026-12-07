@@ -144,8 +144,8 @@ Prefer `stop` over `down` so the `pgdata` volume and its schema survive.
     `data_lake` import this package, which is the one thing it must never do —
     `tests/test_lake_seam.py::test_package_never_imports_a_consumer` over there fails on
     it by filename. **The split, not the move, is the work.** The `gateway` job
-    (`ibkr_trader.gateway_watch`: read-only IB Gateway login probe → owner alert), the
-    `ipo_alerts` job (`ibkr_trader.ipo_watch`: major-IPO alert over `ipo_events`) and
+    (`ibkr_trader.gateway_watch`: read-only IB Gateway login probe → ntfy phone alert), the
+    `ipo_alerts` job (`ibkr_trader.ipo_watch`: major-IPO ntfy alert over `ipo_events`) and
     the `paper` job (`ibkr_trader.paper`: the paper-trading loop, reading the
     `PaperTradingSettings` fields) and the `snapshot` job (`backtest.snapshot`: the monthly
     forward-shadow snapshot, checked every 6 h, taken once per month) are trading-side too

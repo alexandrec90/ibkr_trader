@@ -1,19 +1,18 @@
 import socket
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
-from ibkr_trader import devkit_notify, gateway_watch
+from ibkr_trader import gateway_watch
 from ibkr_trader.gateway_watch import (
     GatewayDown,
     GatewayNotLoggedIn,
     GatewayNotRunning,
     GatewayWatch,
     GatewayWrongLogin,
-    Notification,
-    alerts_configured,
     check_accounts,
-    send_alert,
+    send_ntfy,
 )
 
 
@@ -345,62 +344,78 @@ def test_managed_accounts_connects_read_only_and_disconnects(monkeypatch):
     }
 
 
-# --- send_alert / alerts_configured ----------------------------------------------------------
-# The HTTP leg is devkit's (`devkit_notify.py`, tested by its vendored test); these pin what
-# this app hands it.
+# --- send_ntfy -----------------------------------------------------------------------------
 
 
-def _capture_notify(monkeypatch, result=True):
-    calls = []
+def test_send_ntfy_posts_title_and_body_to_the_topic():
+    requests = []
 
-    def fake_notify(title, message, **kwargs):
-        calls.append((title, message, kwargs))
-        return result
+    def opener(request, timeout):
+        requests.append((request, timeout))
+        return SimpleNamespace(close=lambda: None)
 
-    monkeypatch.setattr(devkit_notify, "notify", fake_notify)
-    return calls
-
-
-def test_send_alert_hands_a_gateway_alert_to_devkit_notify(monkeypatch):
-    calls = _capture_notify(monkeypatch)
-
-    assert send_alert(Notification("Title", "Body")) is True
-    assert calls == [
-        ("Title", "Body", {"priority": "high", "click": None, "tags": ("warning",)})
-    ]
-
-
-def test_send_alert_passes_priority_tags_and_click_url(monkeypatch):
-    calls = _capture_notify(monkeypatch)
-
-    note = Notification("T", "B", priority="default", tags=("chart",), click="https://sec.gov/x")
-    send_alert(note)
-    assert calls[0][2] == {"priority": "default", "click": "https://sec.gov/x", "tags": ("chart",)}
+    assert send_ntfy("https://ntfy.sh/", "topic-x", "Title", "Body", opener=opener)
+    request, timeout = requests[0]
+    assert request.full_url == "https://ntfy.sh/topic-x"
+    assert request.get_method() == "POST"
+    assert request.data == b"Body"
+    assert request.get_header("Title") == "Title"
+    assert request.get_header("Priority") == "high"
+    assert request.get_header("Tags") == "warning"
+    assert request.get_header("Click") is None
+    assert timeout == 10
 
 
-def test_send_alert_reports_a_failed_send(monkeypatch):
-    _capture_notify(monkeypatch, result=False)
+def test_post_ntfy_passes_tags_and_click_url():
+    from ibkr_trader.gateway_watch import Notification, post_ntfy
 
-    assert send_alert(Notification("T", "B")) is False
+    requests = []
+
+    def opener(request, timeout):
+        requests.append(request)
+
+    note = Notification("T", "B", priority="default", tags="chart", click="https://sec.gov/x")
+    assert post_ntfy("https://ntfy.sh", "t", note, opener=opener)
+    assert requests[0].get_header("Tags") == "chart"
+    assert requests[0].get_header("Click") == "https://sec.gov/x"
+    assert requests[0].get_header("Priority") == "default"
+    assert requests[0].data == b"B"
 
 
-def test_send_alert_without_a_topic_sends_nothing(monkeypatch):
-    """The real sender, with no topic anywhere: refuses before opening a connection."""
-    monkeypatch.setattr(devkit_notify, "setting", lambda name, environ=None: "")
+def test_send_ntfy_without_a_topic_sends_nothing():
+    def opener(request, timeout):
+        raise AssertionError("must not send")
 
-    assert send_alert(Notification("T", "B")) is False
+    assert send_ntfy("https://ntfy.sh", "", "Title", "Body", opener=opener) is False
 
 
-def test_alerts_configured_reads_the_machine_topic(monkeypatch):
-    seen = []
-    monkeypatch.setattr(
-        devkit_notify, "setting", lambda name, environ=None: seen.append(name) or "topic-x"
-    )
-    assert alerts_configured() is True
-    assert seen == ["DEVKIT_NTFY_TOPIC"]
+def test_send_ntfy_swallows_a_network_error():
+    def opener(request, timeout):
+        raise OSError("offline")
 
-    monkeypatch.setattr(devkit_notify, "setting", lambda name, environ=None: "")
-    assert alerts_configured() is False
+    assert send_ntfy("https://ntfy.sh", "t", "Title", "Body", opener=opener) is False
+
+
+def test_send_ntfy_swallows_a_malformed_reply():
+    import http.client
+
+    def opener(request, timeout):
+        raise http.client.BadStatusLine("garbage")
+
+    assert send_ntfy("https://ntfy.sh", "t", "Title", "Body", opener=opener) is False
+
+
+def test_send_ntfy_swallows_a_bad_server_url():
+    # The real urlopen, which refuses a URL with no scheme before touching the network.
+    assert send_ntfy("ntfy.sh", "t", "Title", "Body") is False
+
+
+def test_send_ntfy_lets_a_programming_error_propagate():
+    def opener(request, timeout):
+        raise TypeError("bug in the caller")
+
+    with pytest.raises(TypeError):
+        send_ntfy("https://ntfy.sh", "t", "Title", "Body", opener=opener)
 
 
 # --- watch_from_settings -------------------------------------------------------------------
@@ -416,19 +431,21 @@ def test_watch_from_settings_wires_the_probe_and_notifier(monkeypatch):
         gateway_check_client_id=77,
         gateway_alert_after_failures=3,
         gateway_alert_repeat_hours=1.5,
+        ntfy_server="https://example.test",
+        ntfy_topic="t",
     )
     probes, posts = [], []
     monkeypatch.setattr(
         gateway_watch, "probe_gateway", lambda *args: probes.append(args) or ["DU1"]
     )
-    monkeypatch.setattr(gateway_watch, "send_alert", lambda note: posts.append(note) or True)
+    monkeypatch.setattr(gateway_watch, "send_ntfy", lambda *args: posts.append(args) or True)
 
     watch = gateway_watch.watch_from_settings(settings)
     watch()
     watch.notify("T", "M")
 
     assert probes == [("ib-gateway", 4004, 77)]
-    assert posts == [Notification("T", "M")]
+    assert posts == [("https://example.test", "t", "T", "M")]
     assert watch.alert_after == 3
     assert watch.repeat == timedelta(hours=1.5)
     assert watch.environment == "paper"

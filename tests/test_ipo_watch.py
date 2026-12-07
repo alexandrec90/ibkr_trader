@@ -366,6 +366,8 @@ def test_load_events_bounds_the_read_and_maps_the_columns(session_factory):
 
 def _job_settings(tmp_path, **kw):
     fields = {
+        "ntfy_server": "https://ntfy.example",
+        "ntfy_topic": "t",
         "ipo_alert_stages": ["filed", "expected", "priced", "withdrawn"],
         "ipo_watchlist": ["Anthropic"],
         "ipo_alert_min_deal_usd": 1e9,
@@ -379,27 +381,22 @@ def test_alert_job_pushes_a_watched_filing_once(tmp_path, monkeypatch, session_f
     from ibkr_trader import gateway_watch
 
     posts = []
-    monkeypatch.setattr(gateway_watch, "alerts_configured", lambda: True)
-    monkeypatch.setattr(gateway_watch, "send_alert", lambda note: posts.append(note) or True)
+    monkeypatch.setattr(gateway_watch, "post_ntfy", lambda *args: posts.append(args) or True)
     with session_factory() as session:
         session.add(_row(first_seen_at=datetime.now(UTC)))
     settings = _job_settings(tmp_path)
 
     assert alert_job(settings, session_factory) == {"candidates": 1, "alerts_sent": 1}
     assert alert_job(settings, session_factory) == {"candidates": 1, "alerts_sent": 0}
-    note = posts[0]
-    assert note.tags == ("chart_with_upwards_trend",)
+    server, topic, note = posts[0]
+    assert (server, topic) == ("https://ntfy.example", "t")
     assert note.title == "Anthropic, PBC: filed publicly"
     assert note.click == "https://www.sec.gov/x-index.htm"
     assert len(posts) == 1
 
 
-def test_alert_job_without_a_topic_is_a_recorded_skip(tmp_path, monkeypatch, session_factory):
-    from ibkr_trader import gateway_watch
-
-    monkeypatch.setattr(gateway_watch, "alerts_configured", lambda: False)
-
+def test_alert_job_without_a_topic_is_a_recorded_skip(tmp_path, session_factory):
     def no_db():
         raise AssertionError("must not read the database")
 
-    assert alert_job(_job_settings(tmp_path), no_db) == NO_TOPIC
+    assert alert_job(_job_settings(tmp_path, ntfy_topic=""), no_db) == NO_TOPIC

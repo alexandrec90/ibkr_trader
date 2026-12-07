@@ -1999,23 +1999,25 @@ def run_job(
 
 @app.command("notify-test")
 def notify_test():
-    """Send one test alert through devkit's sender, to confirm alerts reach your phone and PC."""
-    from ibkr_trader import gateway_watch
+    """Send one test push through ntfy, to confirm gateway login alerts reach your phone."""
+    from ibkr_trader.config import get_settings
+    from ibkr_trader.gateway_watch import send_ntfy
 
-    if not gateway_watch.alerts_configured():
-        typer.echo(
-            "DEVKIT_NTFY_TOPIC is not set on this machine; alerts cannot be sent "
-            "(devkit's scripts/install-notify.py sets it up).",
-            err=True,
-        )
+    settings = get_settings()
+    if not settings.ntfy_topic:
+        typer.echo("NTFY_TOPIC is not set in .env; gateway alerts cannot be sent.", err=True)
         raise typer.Exit(code=1)
-    note = gateway_watch.Notification(
-        "ibkr-trader test", "Gateway and IPO alerts will arrive here.", priority="default"
+    sent = send_ntfy(
+        settings.ntfy_server,
+        settings.ntfy_topic,
+        "ibkr-trader test",
+        "Gateway login alerts will arrive here.",
+        priority="default",
     )
-    if not gateway_watch.send_alert(note):
-        typer.echo("FAILED: the alert was not accepted (see log)", err=True)
+    if not sent:
+        typer.echo(f"FAILED: could not reach {settings.ntfy_server} (see log)", err=True)
         raise typer.Exit(code=1)
-    typer.echo("sent; check your phone and PC")
+    typer.echo(f"sent to {settings.ntfy_server}; check your phone")
 
 
 def _health_stamp(value) -> str:
