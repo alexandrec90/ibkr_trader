@@ -47,12 +47,6 @@ enabled = true
 dir = "frontend"
 src = "frontend/src/"
 
-# Owner alerts (gateway login, major IPOs) go through devkit's one sender, vendored as
-# src/ibkr_trader/devkit_notify.py: the machine's DEVKIT_NTFY_TOPIC reaches the phone's
-# ntfy app and devkit's workstation listener (a toast on the main PC). No channel of our own.
-[notify]
-enabled = true
-
 # How a finished session's work reaches the default branch: `direct`, by the owner's
 # decision (2026-11-23). A PR from Claude Code's built-in `/ship` merges as it opens,
 # no hook gates its commit or push, and every check runs after the merge.

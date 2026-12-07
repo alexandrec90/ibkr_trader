@@ -3,8 +3,8 @@
 The lake's ``ipo_events`` table holds two kinds of row: public registration filings from SEC
 EDGAR (an S-1/F-1 made public, an amendment, the final 424B4 prospectus, a withdrawal) and
 IPO-calendar deals from Finnhub (expected, priced, withdrawn). This module decides which of
-those rows are worth a push notification and sends each one once, through devkit's vendored
-sender, as the gateway login watch does (phone and main PC).
+those rows are worth a push notification and sends each one once, through the same ntfy
+topic the gateway login watch uses.
 
 An event is **major** when the company is on the watchlist (``IPO_WATCHLIST`` -- names, matched
 on whole words so "Anthropos Capital" never fires for "Anthropic") or when the calendar puts
@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 #: Stages a default install alerts on. 'amended' is the one left out: see the module docstring.
 DEFAULT_ALERT_STAGES: tuple[str, ...] = ("filed", "expected", "priced", "withdrawn")
 #: ntfy tag (an emoji shortcode) that sets IPO pushes apart from the gateway's warning sign.
-ALERT_TAGS: tuple[str, ...] = ("chart_with_upwards_trend",)
+ALERT_TAGS = "chart_with_upwards_trend"
 
 #: A row first seen longer ago than this is history, not news -- it never alerts.
 FILING_LOOKBACK = timedelta(days=14)
@@ -336,17 +336,16 @@ def load_events(session: Session, stages: Sequence[str], now: datetime) -> list[
 
 
 #: The ``ipo_alerts`` job's recorded result without a topic, so `health` says why nothing went.
-NO_TOPIC = "skipped: DEVKIT_NTFY_TOPIC is not set on this machine"
+NO_TOPIC = "skipped: NTFY_TOPIC is not set"
 
 
 def alert_job(
     settings, session_factory: Callable[[], AbstractContextManager[Session]] | None = None
 ) -> object:
     """The ``ipo_alerts`` serve job: read current events, push the major new ones."""
-    from ibkr_trader import gateway_watch
-
-    if not gateway_watch.alerts_configured():
+    if not settings.ntfy_topic:
         return NO_TOPIC
+    from ibkr_trader import gateway_watch
     from ibkr_trader.db.session import get_session
 
     policy = AlertPolicy.from_settings(settings)
@@ -355,7 +354,9 @@ def alert_job(
         events = load_events(session, policy.stages, moment)
     sent = run_ipo_alerts(
         events,
-        notify=gateway_watch.send_alert,
+        notify=lambda note: gateway_watch.post_ntfy(
+            settings.ntfy_server, settings.ntfy_topic, note
+        ),
         policy=policy,
         ledger_path=Path(settings.ipo_alert_ledger_file),
         now=moment,
