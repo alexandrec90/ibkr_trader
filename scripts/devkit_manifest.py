@@ -77,6 +77,12 @@ MANIFEST: tuple[str, ...] = (
     "scripts/hooks/tests/test_structure_baseline.py",
     "scripts/hooks/structure_check.py",
     "scripts/hooks/tests/test_structure_check.py",
+    # A project with `[dashboard] enabled` keeps its own `dashboard_e2e` and
+    # `dashboard_perf` tests: the vendored test is that gate, and the module is also the
+    # timer every such perf test shares, against `[dashboard] budget_ms`.
+    "scripts/hooks/dashboard_tests.py",
+    "scripts/hooks/tests/test_dashboard_tests.py",
+    ".claude/rules/dashboards.md",
     # Where each agent CLI cuts a `--worktree` checkout, and which repo one belongs to.
     # Ships ahead of its two importers, which import it plainly and fail closed without it.
     "scripts/hooks/worktree_tiers.py",
@@ -110,6 +116,11 @@ MANIFEST: tuple[str, ...] = (
     "scripts/hooks/tests/test_enforce_capped_bash.py",
     "scripts/hooks/invoke-capped.py",
     "scripts/hooks/tests/test_invoke_capped.py",
+    # The `.env` editor that prints key names only: the Write/Edit rule's one way to
+    # change a credential file, since Edit needs a Read that would put every secret in
+    # the transcript (2fda8900).
+    "scripts/hooks/env-keys.py",
+    "scripts/hooks/tests/test_env_keys.py",
     # The harness-events ledger: the stdlib-only append helper every gate above uses
     # to leave a central record of a block on this machine's devkit checkout (via
     # $DEVKIT_DIR; silent no-op without one), and the CLI that gives an agent's own

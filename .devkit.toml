@@ -64,3 +64,8 @@ flow = "direct"
 guarded = ["src/ibkr_trader/execution/", "src/ibkr_trader/paper.py"]
 # No `local` test is left: the e2e tier is `ci_e2e`, run by the PR Gate's E2E job, so the PC's job skips this project.
 e2e = "ci"
+
+# devkit serves this project's dashboard, so its suite keeps dashboard_e2e and
+# dashboard_perf tests: .claude/rules/dashboards.md.
+[dashboard]
+enabled = true
