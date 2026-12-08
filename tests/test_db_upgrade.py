@@ -44,10 +44,12 @@ def db(monkeypatch, tmp_path):
             ("upgrade", "head"): (["INFO  [alembic.runtime.migration] Running upgrade"], 0),
         },
         "ran": [],
+        "bounds": [],
     }
 
-    def alembic(url, *args):
+    def alembic(url, *args, timeout=up.ALEMBIC_TIMEOUT, read_only=False):
         world["ran"].append(args)
+        world["bounds"].append((timeout, read_only))
         return world["answers"][args]
 
     monkeypatch.setattr(up, "probe", lambda url: world["up"])
@@ -241,15 +243,68 @@ def test_alembic_hands_it_the_url_and_keeps_only_non_blank_output(monkeypatch):
     assert seen["env"]["DATABASE_URL"] == "postgresql://u:p@h/x"
 
 
-def test_an_alembic_that_runs_past_its_timeout_is_a_failure(monkeypatch):
+def test_an_alembic_that_runs_past_its_timeout_says_so(monkeypatch):
+    seen = []
+
     def run(argv, **kwargs):
+        seen.append(kwargs["timeout"])
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
     monkeypatch.setattr(up.subprocess, "run", run)
     assert up.alembic("postgresql://u:p@h/x", "current") == (
         [f"ran past {up.ALEMBIC_TIMEOUT}s"],
-        up.FAILED,
+        up.TIMED_OUT,
     )
+    assert up.alembic("postgresql://u:p@h/x", "current", timeout=7) == (["ran past 7s"], 124)
+    assert seen == [up.ALEMBIC_TIMEOUT, 7]
+
+
+def test_the_checks_bounds_fit_inside_devkits():
+    """Regression (devkit ledger 657beb1f): each `--check` Alembic call could take 600 s
+    under devkit's 120 s bound for the whole run, so a hang was killed from outside with
+    "ran past 120s", no step named and no artifact written. Two calls and the probe's
+    connect and reply must finish first, with room for the interpreters to start."""
+    probe = 2 * up.CONNECT_TIMEOUT
+    assert 2 * up.CHECK_STEP_TIMEOUT + probe <= up.DEVKIT_CHECK_TIMEOUT - 10
+
+
+def test_alembic_env_bounds_the_connection_and_a_read_only_calls_statements():
+    base = {"PATH": "p", "PGOPTIONS": "-c search_path=x"}
+    env = up.alembic_env("postgresql://u:p@h/x", base=base)
+    assert env["DATABASE_URL"] == "postgresql://u:p@h/x"
+    assert env["PGCONNECT_TIMEOUT"] == up.CONNECT_ENV["PGCONNECT_TIMEOUT"]
+    assert env["PGOPTIONS"] == "-c search_path=x", "an upgrade's statements stay unbounded"
+    read = up.alembic_env("postgresql://u:p@h/x", read_only=True, base=base)
+    assert read["PGOPTIONS"] == f"-c search_path=x {up.CHECK_PGOPTIONS}"
+    assert up.alembic_env("u", read_only=True, base={})["PGOPTIONS"] == up.CHECK_PGOPTIONS
+    assert base == {"PATH": "p", "PGOPTIONS": "-c search_path=x"}, "the base is not changed"
+
+
+def test_failure_names_the_step_and_whether_it_hung():
+    assert up.failure("heads", ["boom"], 1) == "alembic heads exited 1"
+    hung = up.failure("current", ["ran past 50s"], up.TIMED_OUT)
+    assert hung.startswith("alembic current ran past 50s -- ")
+    assert "alembic_version" in hung
+    assert up.failure("current", [], up.TIMED_OUT).startswith("alembic current ran past its bound")
+
+
+def test_check_runs_each_call_bounded_and_read_only(db):
+    up.check("postgresql://u:p@h/x")
+    assert db["bounds"] == [(up.CHECK_STEP_TIMEOUT, True)] * 2
+
+
+def test_upgrade_keeps_the_long_bound_and_unbounded_statements(db):
+    up.upgrade("postgresql://u:p@h/x")
+    assert db["bounds"] == [(up.ALEMBIC_TIMEOUT, False)]
+
+
+def test_a_check_that_hangs_names_its_step_last_on_stderr_and_writes_the_artifact(db, capsys):
+    db["answers"][("current",)] = (["ran past 50s"], up.TIMED_OUT)
+    assert up.main(["--check"]) == up.FAILED
+    last = capsys.readouterr().err.strip().splitlines()[-1]
+    assert last.startswith("error: alembic current ran past 50s -- ")
+    assert "ran past 50s" in up.ARTIFACT.read_text(encoding="utf-8")
+    assert db["ran"] == [("current",)], "heads is not asked after current hung"
 
 
 def test_write_artifact_heads_a_failure_and_empties_on_success(db):
