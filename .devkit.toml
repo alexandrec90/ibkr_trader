@@ -74,3 +74,158 @@ enabled = true
 # listed here; each one is listed or exempted: .claude/rules/dashboards.md.
 [scripts]
 enabled = true
+
+# Scripts that import ibkr_trader run through `uv run python`; the rest find the venv
+# themselves (or need none) and take the gateway's `{python}`.
+
+[[scripts.run]]
+name = "ingest"
+description = "Run one ingestion source; the -one and FX modes take a value"
+command = ["{python}", "scripts/ingest-task.py"]
+args = [
+  { name = "mode", kind = "choice", required = true, choices = [
+    "fmp-price-one", "fmp-prices-batch", "yahoo-prices-batch", "yahoo-fundamentals-batch",
+    "alpha-vantage-batch", "finnhub-news-one", "finnhub-news-batch", "newsapi-batch",
+    "social", "trends-one", "trends-batch", "fmp-fx", "yahoo-fx-backfill",
+  ] },
+  { name = "arg", kind = "text", flag = "--arg" },
+]
+
+[[scripts.run]]
+name = "ingest-ticker-file"
+description = "Ingest prices or fundamentals for every symbol in a ticker file"
+command = ["uv", "run", "python", "scripts/ingest_fmp_tickers.py"]
+args = [
+  { name = "tickers", kind = "text", flag = "--tickers", default = "tickers.txt" },
+  { name = "source", kind = "choice", flag = "--source", default = "fmp", choices = [
+    "fmp", "yahoo", "yahoo-fundamentals",
+  ] },
+]
+
+[[scripts.run]]
+name = "aggregate-tickers"
+description = "Rebuild tickers.txt (the backtest universe) from the per-connector lists"
+command = ["uv", "run", "python", "scripts/aggregate-tickers.py"]
+
+[[scripts.run]]
+name = "snapshot-monthly"
+description = "Run the monthly forward-shadow snapshot ritual, start to finish"
+command = ["{python}", "scripts/snapshot-monthly.py"]
+args = [
+  { name = "skip-ingest", kind = "flag", flag = "--skip-ingest" },
+  { name = "dry-run", kind = "flag", flag = "--dry-run" },
+]
+
+[[scripts.run]]
+name = "backtest-run"
+description = "Simulate one allocator over one universe and record it"
+command = ["{python}", "scripts/backtest-task.py", "run"]
+args = [
+  { name = "strategy", kind = "text", flag = "--strategy", required = true },
+  { name = "account", kind = "text", flag = "--account", required = true },
+  { name = "universe-file", kind = "text", flag = "--universe-file", required = true },
+  { name = "start", kind = "text", flag = "--start", required = true },
+  { name = "eval-start", kind = "text", flag = "--eval-start", required = true },
+  { name = "end", kind = "text", flag = "--end", required = true },
+]
+
+[[scripts.run]]
+name = "backtest-oos"
+description = "Walk-forward out-of-sample evaluation of the strategy line-up"
+command = ["{python}", "scripts/backtest-task.py", "oos"]
+args = [
+  { name = "account", kind = "text", flag = "--account", required = true },
+  { name = "end", kind = "text", flag = "--end", required = true },
+]
+
+[[scripts.run]]
+name = "report"
+description = "Open a model view: leaderboard, factor tear sheet, MLflow, summary"
+command = ["{python}", "scripts/report-task.py"]
+args = [
+  { name = "view", kind = "choice", required = true, choices = [
+    "results", "factor", "models", "summary",
+  ] },
+]
+
+[[scripts.run]]
+name = "strategy-lab"
+description = "Re-simulate the strategy line-up over a universe and chart it"
+command = ["{python}", "scripts/report-task.py", "lab"]
+args = [
+  { name = "universe", kind = "text", flag = "--universe", required = true },
+  { name = "account", kind = "text", flag = "--account", required = true },
+]
+
+[[scripts.run]]
+name = "questrade-plan"
+description = "Recommend laddered Questrade limit orders (advisory, transmits nothing)"
+command = ["{python}", "scripts/questrade-task.py", "plan"]
+args = [{ name = "strategy", kind = "text", flag = "--strategy", required = true }]
+
+[[scripts.run]]
+name = "questrade-check"
+description = "Show each Questrade account's equity and spendable cash"
+command = ["{python}", "scripts/questrade-task.py", "check"]
+
+[[scripts.run]]
+name = "ui"
+description = "Build the frontend if stale and serve the local UI until stopped"
+command = ["{python}", "scripts/ui-task.py"]
+args = [
+  { name = "port", kind = "text", flag = "--port" },
+  { name = "no-open", kind = "flag", flag = "--no-open" },
+]
+
+[[scripts.run]]
+name = "db-upgrade"
+description = "Bring the dev database to the migrations' head, or report whether it is"
+command = ["{python}", "scripts/db-upgrade.py"]
+args = [{ name = "check", kind = "flag", flag = "--check" }]
+
+[[scripts.run]]
+name = "db-revision"
+description = "Autogenerate an Alembic revision from the current model diff"
+command = ["{python}", "scripts/db-revision.py"]
+args = [{ name = "message", kind = "text", flag = "--message", required = true }]
+
+[[scripts.run]]
+name = "docker-down"
+description = "Stop this project's containers across every compose profile (volumes kept)"
+command = ["{python}", "scripts/docker-down.py"]
+args = [{ name = "db-only", kind = "flag", flag = "--db-only" }]
+
+[[scripts.run]]
+name = "handoff-pending"
+description = "Say whether a collector database handoff waits for this host"
+command = ["uv", "run", "--extra", "archive", "python", "scripts/handoff.py", "pending"]
+args = [{ name = "host", kind = "text", flag = "--host", required = true }]
+
+[[scripts.run]]
+name = "handoff-export"
+description = "Dump the collector database to the archive bucket for another PC"
+command = ["uv", "run", "--extra", "archive", "python", "scripts/handoff.py", "export"]
+args = [
+  { name = "from", kind = "text", flag = "--from", required = true },
+  { name = "to", kind = "text", flag = "--to", required = true },
+]
+
+[[scripts.run]]
+name = "handoff-import"
+description = "Restore the collector database handoff addressed to this host"
+command = ["uv", "run", "--extra", "archive", "python", "scripts/handoff.py", "import"]
+args = [{ name = "host", kind = "text", flag = "--host", required = true }]
+
+[[scripts.run]]
+name = "reorder-todo"
+description = "Move checked TODO.md items to the trailing Done section"
+command = ["{python}", "scripts/reorder-todo.py"]
+
+[[scripts.run]]
+name = "vnc-viewer"
+description = "Open the TigerVNC viewer on the ib-gateway container"
+command = ["{python}", "scripts/vnc-viewer.py"]
+
+[scripts.exempt]
+"scripts/docker-prune.py" = "needs elevation: quits Docker Desktop and runs diskpart to compact the WSL2 disk"
+"scripts/task-artifact-runner.py" = "runs an arbitrary command after --; ingest-task.py is its listed front end"
