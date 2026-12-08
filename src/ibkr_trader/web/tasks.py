@@ -479,8 +479,8 @@ CATALOG: tuple[TaskSpec, ...] = (
     TaskSpec(
         "notify-test",
         "Brokers",
-        "Send a test phone alert",
-        "One ntfy push, to confirm gateway login alerts reach your phone.",
+        "Send a test alert",
+        "One alert through devkit's sender, to confirm it reaches your phone and PC.",
         (*CLI, "notify-test"),
     ),
     TaskSpec(

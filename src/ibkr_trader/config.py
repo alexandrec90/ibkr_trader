@@ -146,7 +146,9 @@ class Settings(PaperTradingSettings):
     scheduler_health_file: str = "logs/scheduler-health.json"
     db_wait_seconds: float = 120.0
     # Gateway login watch (serve job, see gateway_watch.py): a read-only probe of the IB Gateway
-    # that pushes a phone notification through ntfy when the login needs a human. The client ID
+    # that alerts the owner when the login needs a human. Alerts go through devkit's vendored
+    # sender (devkit_notify.py), whose topic is the machine's DEVKIT_NTFY_TOPIC, not a setting
+    # here: every app on the PC alerts the same phone and desktop. The client ID
     # must differ from IBKR_CLIENT_ID, or the probe would kick the trading connection off.
     # Off by default: nothing in `serve` trades yet (IbkrBroker places no orders), so the
     # gateway container is left stopped to save ~300 MB of the shared Docker VM, and a watch
@@ -156,9 +158,6 @@ class Settings(PaperTradingSettings):
     gateway_check_client_id: int = 99
     gateway_alert_after_failures: int = 2
     gateway_alert_repeat_hours: float = 2.0
-    ntfy_server: str = "https://ntfy.sh"
-    # Anyone who knows the topic can read the alerts: make it long and random, keep it in .env.
-    ntfy_topic: str = ""
     # IPO collection + alerts (serve jobs, see ipo_watch.py). EDGAR refuses undeclared
     # automated clients: SEC_USER_AGENT must name you and a contact address, e.g.
     # "Jane Doe jane@example.com". Empty => the EDGAR filings poll fails loudly in `health`.

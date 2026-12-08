@@ -116,6 +116,10 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-trader}:${POSTGRES_PASSWORD:-trader}@db:5432/${POSTGRES_DB:-ibkr_trader}
       IBKR_HOST: ib-gateway
       IBKR_PORT: "4004"
+      # Owner alerts (devkit_notify.py): the machine's topic, passed through from the host's
+      # environment. Never put it in .env -- it is the PC's, shared by every app.
+      DEVKIT_NTFY_TOPIC: ${DEVKIT_NTFY_TOPIC:-}
+      DEVKIT_NTFY_SERVER: ${DEVKIT_NTFY_SERVER:-}
     depends_on:
       db:
         condition: service_healthy
