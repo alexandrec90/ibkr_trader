@@ -43,6 +43,18 @@ CONNECT_TIMEOUT = 3.0
 ANSWERS, SILENT, ABSENT = "answers", "silent", "absent"
 _SSL_REQUEST = (8).to_bytes(4, "big") + (80877103).to_bytes(4, "big")
 ALEMBIC_TIMEOUT = 600
+# devkit's `fix_migrate.CHECK_TIMEOUT`: it kills `--check` from outside at this bound,
+# and then nothing says which step hung and no artifact is written (devkit ledger
+# 657beb1f, "FAILED to check its database: ran past 120s"). So the check's two Alembic
+# calls are bounded here, together with the probe, below it.
+DEVKIT_CHECK_TIMEOUT = 120
+CHECK_STEP_TIMEOUT = 50
+# libpq's own bounds, for a server that accepts and then stalls: the connection, and in
+# `--check`, which only reads, any statement or lock wait.
+CONNECT_ENV = {"PGCONNECT_TIMEOUT": "10"}
+CHECK_PGOPTIONS = "-c statement_timeout=30000 -c lock_timeout=15000"
+# `alembic`'s exit code for a call that ran past its bound.
+TIMED_OUT = 124
 
 # `f7b8c9d0e1f2 (head)`, `f7b8c9d0e1f2 (head) (mergepoint)`: an id and its tags alone on
 # the line. Alembic's log lines carry text outside parentheses and never match.
@@ -152,24 +164,50 @@ def verdict(current: set[str], heads: set[str]) -> int:
     return CURRENT if current == heads else BEHIND
 
 
-def alembic(url: str, *args: str) -> tuple[list[str], int]:
-    """Run `alembic <args>` against `url`; `(non-empty output lines, exit code)`."""
+def alembic_env(
+    url: str, read_only: bool = False, base: dict[str, str] | None = None
+) -> dict[str, str]:
+    """The environment Alembic runs in: `url`, libpq's connect bound, and for a read-only
+    call the statement and lock bounds too, after any `PGOPTIONS` already set. Pure."""
+    env = {**(os.environ if base is None else base), **CONNECT_ENV, "DATABASE_URL": url}
+    if read_only:
+        env["PGOPTIONS"] = f"{env.get('PGOPTIONS', '')} {CHECK_PGOPTIONS}".strip()
+    return env
+
+
+def alembic(
+    url: str, *args: str, timeout: int = ALEMBIC_TIMEOUT, read_only: bool = False
+) -> tuple[list[str], int]:
+    """Run `alembic <args>` against `url`; `(non-empty output lines, exit code)`, and
+    `(["ran past <timeout>s"], TIMED_OUT)` for a call that did not finish in time."""
     try:
         done = subprocess.run(
             alembic_argv(*args),
             cwd=REPO_ROOT,
-            env={**os.environ, "DATABASE_URL": url},
+            env=alembic_env(url, read_only),
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=ALEMBIC_TIMEOUT,
+            timeout=timeout,
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return [f"ran past {ALEMBIC_TIMEOUT}s"], FAILED
+        return [f"ran past {timeout}s"], TIMED_OUT
     output = [ln for ln in (done.stdout + done.stderr).splitlines() if ln.strip()]
     return output, done.returncode
+
+
+def failure(step: str, output: list[str], code: int) -> str:
+    """The filed line's head for an Alembic call that failed: which step, and whether it
+    exited or hung. Pure."""
+    if code == TIMED_OUT:
+        said = output[0] if output else "ran past its bound"
+        return (
+            f"alembic {step} {said} -- Postgres answered the probe and then did not;"
+            " a lock held on alembic_version or a starved machine reads this way"
+        )
+    return f"alembic {step} exited {code}"
 
 
 def write_artifact(lines: list[str]) -> None:
@@ -193,12 +231,13 @@ def fail(what: str, output: list[str], where: str = "") -> int:
 
 
 def check(url: str, where: str = "") -> int:
-    current, code = alembic(url, "current")
+    bounded = {"timeout": CHECK_STEP_TIMEOUT, "read_only": True}
+    current, code = alembic(url, "current", **bounded)
     if code != 0:
-        return fail(f"alembic current exited {code}", current, where)
-    heads, code = alembic(url, "heads")
+        return fail(failure("current", current, code), current, where)
+    heads, code = alembic(url, "heads", **bounded)
     if code != 0:
-        return fail(f"alembic heads exited {code}", heads, where)
+        return fail(failure("heads", heads, code), heads, where)
     write_artifact([])
     found = verdict(revisions(current), revisions(heads))
     print("at head" if found == CURRENT else "behind head")
@@ -210,7 +249,7 @@ def upgrade(url: str, where: str = "") -> int:
     for line in output:
         print(f"  {line}")
     if code != 0:
-        return fail(f"alembic upgrade head exited {code}", output, where)
+        return fail(failure("upgrade head", output, code), output, where)
     write_artifact([])
     print("upgraded to head")
     return 0
