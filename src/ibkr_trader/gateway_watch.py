@@ -1,4 +1,4 @@
-"""Tell the owner, on their phone, when the IB Gateway is not logged in.
+"""Tell the owner, on their phone and PC, when the IB Gateway is not logged in.
 
 The paper gateway (the compose ``ib-gateway`` service) logs itself in, but now and then IBKR
 asks a human to approve that login in IBKR Mobile. When nobody does, IBC restarts and tries
@@ -6,8 +6,9 @@ again (``TWOFA_TIMEOUT_ACTION=restart``) and the gateway sits logged out -- whic
 in this app would notice, the same way a stopped database once went unnoticed for six days.
 
 The ``gateway`` job in `serve` probes the API read-only every few minutes. After
-``alert_after`` failures in a row it pushes one ntfy notification (https://ntfy.sh), repeats it
-every ``repeat_hours`` while the gateway stays down, and sends one more when the login is back.
+``alert_after`` failures in a row it sends one alert through devkit's vendored sender
+(``devkit_notify``: the machine's ntfy topic, which reaches the phone and the main PC), repeats
+it every ``repeat_hours`` while the gateway stays down, and sends one more when the login is back.
 A failed probe also re-raises, so ``job_health`` records it and `ibkr-trader health` goes red.
 
 The push names the cause and only goes out when the owner can act on it. A gateway container
@@ -21,13 +22,13 @@ credentials -- only "not logged in" and the error type.
 from __future__ import annotations
 
 import asyncio
-import http.client
 import logging
 import socket
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+
+from ibkr_trader import devkit_notify
 
 logger = logging.getLogger(__name__)
 
@@ -132,63 +133,35 @@ def check_accounts(accounts: list[str], environment: str) -> None:
 
 @dataclass(frozen=True)
 class Notification:
-    """One ntfy push. ``click`` is a URL the phone opens when it is tapped (ntfy's Click)."""
+    """One owner alert. ``click`` is a URL the phone opens when it is tapped; ``tags`` are ntfy
+    tags, shown as emoji when they name one."""
 
     title: str
     message: str
     priority: str = "high"
-    tags: str = "warning"
+    tags: tuple[str, ...] = ("warning",)
     click: str = ""
 
 
-def send_ntfy(
-    server: str,
-    topic: str,
-    title: str,
-    message: str,
-    *,
-    priority: str = "high",
-    opener: Callable[..., object] = urllib.request.urlopen,
-) -> bool:
-    """POST one plain alert to ``{server}/{topic}``; see :func:`post_ntfy`."""
-    return post_ntfy(server, topic, Notification(title, message, priority), opener=opener)
+def alerts_configured() -> bool:
+    """Whether this machine has a devkit alert topic (``DEVKIT_NTFY_TOPIC``) to send to."""
+    return bool(devkit_notify.setting(devkit_notify.TOPIC_ENV))
 
 
-def post_ntfy(
-    server: str,
-    topic: str,
-    note: Notification,
-    *,
-    opener: Callable[..., object] = urllib.request.urlopen,
-) -> bool:
-    """POST one notification to ``{server}/{topic}``. Returns whether it was sent; never raises.
+def send_alert(note: Notification) -> bool:
+    """Send one alert through devkit's sender. Returns whether it went out; never raises.
 
-    A notification that fails to send must not turn a gateway outage into a second, louder
-    failure of the job itself -- it is logged, and the outage is still in ``job_health``.
+    The topic and server are the machine's (``DEVKIT_NTFY_TOPIC`` / ``DEVKIT_NTFY_SERVER``), not
+    this app's: see ``devkit_notify``. A failed send is logged there, and the outage it reports
+    is still in ``job_health``.
     """
-    if not topic:
-        logger.warning("ntfy alert not sent: NTFY_TOPIC is not set (%s)", note.title)
-        return False
-    headers = {"Title": note.title, "Priority": note.priority, "Tags": note.tags}
-    if note.click:
-        headers["Click"] = note.click
-    try:
-        request = urllib.request.Request(
-            f"{server.rstrip('/')}/{topic}",
-            data=note.message.encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        response = opener(request, timeout=10)
-        close = getattr(response, "close", None)
-        if close is not None:
-            close()
-    # URLError, HTTPError and timeouts are all OSError; a malformed reply is an HTTPException;
-    # a bad NTFY_SERVER URL is a ValueError. Anything else is a bug and should propagate.
-    except (OSError, http.client.HTTPException, ValueError):
-        logger.exception("alert could not be sent to ntfy (%s)", note.title)
-        return False
-    return True
+    return devkit_notify.notify(
+        note.title,
+        note.message,
+        priority=note.priority,
+        click=note.click or None,
+        tags=note.tags,
+    )
 
 
 class GatewayWatch:
@@ -263,9 +236,7 @@ def watch_from_settings(settings) -> GatewayWatch:
         probe=lambda: probe_gateway(
             settings.ibkr_host, settings.ibkr_port, settings.gateway_check_client_id
         ),
-        notify=lambda title, message: send_ntfy(
-            settings.ntfy_server, settings.ntfy_topic, title, message
-        ),
+        notify=lambda title, message: send_alert(Notification(title, message)),
         environment=settings.environment,
         alert_after=settings.gateway_alert_after_failures,
         repeat_hours=settings.gateway_alert_repeat_hours,
