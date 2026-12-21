@@ -31,7 +31,11 @@ solves most of this:
   must complete 2FA**, even with auto-restart. Design consequence: the service must tolerate
   a dead broker connection (queue/skip trading, alert you) rather than crash.
 - `AUTO_RESTART_TIME` (e.g. `11:59 PM`) handles the *daily* restart without re-auth for the
-  rest of the week.
+  rest of the week. Alone it is not enough: the first auto-restart after the Sunday
+  invalidation reopens the login dialog and stays logged out.
+- `TWS_COLD_RESTART` (IBC's `ColdRestartTime`, `docker-compose.yml` sets it) closes the
+  Gateway on Sundays at that time and starts it with a full logon. The paper login takes
+  no 2FA, so in paper mode this needs nobody; a live login would wait on the push.
 - Do **not** disable 2FA to make automation easier; use the "second factor only on new
   devices"-type settings cautiously and read IBKR's current security docs. **[verify options]**
 
