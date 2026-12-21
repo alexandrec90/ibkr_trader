@@ -50,7 +50,9 @@ def test_eastern_time_follows_daylight_saving() -> None:
 
 def test_a_logged_out_dialog_with_no_attempt_is_stuck() -> None:
     # The 2026-12-21 symptom: Monday 00:05 ET restart, dialog LOGGED_OUT, nothing after.
-    found = values(line("2026-12-28T05:05:00", "Login dialog WINDOW_OPENED: LoginState is LOGGED_OUT"))
+    found = values(
+        line("2026-12-28T05:05:00", "Login dialog WINDOW_OPENED: LoginState is LOGGED_OUT")
+    )
     assert found["stuck_logged_out"] == 1
 
 
