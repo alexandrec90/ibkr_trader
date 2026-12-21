@@ -152,6 +152,24 @@ def test_the_db_is_capped_inside_the_shared_vm_without_swap():
     assert db["memswap_limit"] == db["mem_limit"]
 
 
+def test_the_gateway_logs_in_afresh_every_sunday():
+    """IBKR voids the gateway's auto-restart token every Sunday ~01:00 ET. With only the
+    nightly AUTO_RESTART_TIME, the restart after it opened the login dialog and stayed
+    logged out: on 2026-12-21 `paper` failed from the open with no API handshake. IBC's
+    Sunday cold restart (the image's TWS_COLD_RESTART) is the full logon that renews it,
+    and it must fall after 01:00 ET in the container's TIME_ZONE.
+    """
+    import yaml
+
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    env = compose["services"]["ib-gateway"]["environment"]
+
+    assert env["TIME_ZONE"] == "America/Montreal"
+    hours, minutes = (int(part) for part in env["TWS_COLD_RESTART"].split(":"))
+    assert (hours, minutes) > (1, 0)
+    assert (hours, minutes) < (23, 59)
+
+
 def test_every_compose_service_is_capped_inside_the_shared_vm():
     """One uncapped service is enough to run the shared 4 GB VM out of memory and freeze
     Docker's engine for every project, so a new service must arrive with its own cap."""

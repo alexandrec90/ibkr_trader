@@ -88,6 +88,11 @@ services:
       READ_ONLY_API: ${READ_ONLY_API:-yes}
       TWOFA_TIMEOUT_ACTION: restart
       AUTO_RESTART_TIME: "11:59 PM"
+      # IBC's ColdRestartTime: every Sunday at this TIME_ZONE time, a full logon. IBKR voids
+      # the auto-restart token each Sunday ~01:00 ET, so without it Monday's 11:59 PM restart
+      # sits at the login dialog, logged out, until someone recreates the container
+      # (2026-12-21). A paper login takes no 2FA, so nobody has to be awake for it.
+      TWS_COLD_RESTART: "07:05"
       TIME_ZONE: America/Montreal
       VNC_SERVER_PASSWORD: ${VNC_SERVER_PASSWORD:-}
     ports:
