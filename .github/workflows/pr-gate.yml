@@ -110,7 +110,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: alexandrec90/data-lake
-          ref: bff6bb561f54fababb391380afb1e0921fb1ab30
+          ref: 35609976e242604c48e4a0a017924ee2db1235ae
           ssh-key: ${{ secrets.DATA_LAKE_DEPLOY_KEY }}
           path: data-lake
 
@@ -221,7 +221,7 @@ jobs:
         with:
           repository: alexandrec90/data-lake
           # The same pin as the `check` job's, which says why it is a SHA.
-          ref: bff6bb561f54fababb391380afb1e0921fb1ab30
+          ref: 35609976e242604c48e4a0a017924ee2db1235ae
           ssh-key: ${{ secrets.DATA_LAKE_DEPLOY_KEY }}
           path: data-lake
 
