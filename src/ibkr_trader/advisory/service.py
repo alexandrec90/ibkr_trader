@@ -41,7 +41,12 @@ class PlanResult:
 
 
 def connect(env_file: Path = ENV_FILE) -> "QuestradeClient":
-    """Log in with the token in ``env_file``, which the login rewrites with its replacement."""
+    """Log in with the token in ``env_file``, which the login rewrites with its replacement.
+
+    The file is read on every call, never the cached ``Settings``: a long-running process
+    (the UI) caches the token it started with, and its first login spends that one and
+    saves the next here.
+    """
     from ibkr_trader.advisory.questrade import (
         TOKEN_HELP,
         EnvTokenStore,
@@ -51,10 +56,10 @@ def connect(env_file: Path = ENV_FILE) -> "QuestradeClient":
     from ibkr_trader.config import get_settings
 
     store = EnvTokenStore(env_file)
-    token = get_settings().questrade_token.strip()
+    token = store.load()
     if not token:
-        raise PlanError(f"QUESTRADE_TOKEN is not set; {TOKEN_HELP}")
-    if store.load() != token:
+        if not get_settings().questrade_token.strip():
+            raise PlanError(f"QUESTRADE_TOKEN is not set; {TOKEN_HELP}")
         raise PlanError(
             f"QUESTRADE_TOKEN must be set in {env_file.resolve()}, not only in the shell: it "
             "is replaced on every use and only that file can be rewritten"
