@@ -175,6 +175,17 @@ def test_service_make_plan_returns_the_plans_and_book_notes(env, fake_questrade,
     assert fake_questrade == ["tok-1"]
 
 
+def test_a_long_running_process_logs_in_with_the_token_the_last_login_saved(env, fake_questrade):
+    """The UI caches Settings at start; the login rotates .env under it, so the second plan
+    in the same process must read the file, not the cached first token (spent by then)."""
+    get_settings()  # cached with tok-1, as the UI's first request leaves it
+    env.write_text("QUESTRADE_TOKEN=tok-2\n")  # what that first login saved
+
+    service.connect(env)
+
+    assert fake_questrade == ["tok-2"]
+
+
 def test_service_connect_raises_plan_error_not_exit(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("QUESTRADE_TOKEN", raising=False)
