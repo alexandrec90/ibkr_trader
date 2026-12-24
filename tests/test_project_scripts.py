@@ -170,6 +170,30 @@ def test_the_gateway_logs_in_afresh_every_sunday():
     assert (hours, minutes) < (23, 59)
 
 
+def test_starting_the_app_starts_the_gateway_where_paper_trading_is_on():
+    """devkit's collectors job keeps the stack up by naming `app` alone. On 2026-12-23 a
+    `docker stop` of every container, which `unless-stopped` never undoes, was followed by
+    `app` and `db` coming back without ib-gateway, and `paper` failed at the next open.
+
+    Compose starts a profiled dependency only while its profile is active, and naming a
+    service activates that service's own profiles, so the two must share one exactly where
+    PAPER_TRADING_ENABLED is true. Elsewhere `required: false` lets compose skip it.
+    """
+    import yaml
+
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    app, gateway = compose["services"]["app"], compose["services"]["ib-gateway"]
+    switch = "${PAPER_TRADING_ENABLED:-false}"
+
+    def shared(paper: str) -> set[str]:
+        profiles = {profile.replace(switch, paper) for profile in gateway["profiles"]}
+        return profiles & set(app["profiles"])
+
+    assert app["depends_on"]["ib-gateway"] == {"condition": "service_started", "required": False}
+    assert shared("true")
+    assert not shared("false")
+
+
 def test_every_compose_service_is_capped_inside_the_shared_vm():
     """One uncapped service is enough to run the shared 4 GB VM out of memory and freeze
     Docker's engine for every project, so a new service must arrive with its own cap."""
