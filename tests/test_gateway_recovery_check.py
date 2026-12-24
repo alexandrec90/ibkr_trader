@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import tomllib
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,17 @@ assert spec is not None and spec.loader is not None
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
-DOWN = {"Running": False, "StartedAt": "2026-12-24T19:09:42.07Z"}
-BACK = {"Running": True, "StartedAt": "2026-12-24T19:30:12.5Z"}
+MONDAY_OPEN = datetime(2026, 12, 28, 14, 30, 2, tzinfo=UTC)
+
+
+def passes(first: datetime, count: int) -> list:
+    """`count` runs of the collectors job, 15 minutes apart and 25 seconds long."""
+    starts = [first + timedelta(minutes=15 * n) for n in range(count)]
+    return [(start, start + timedelta(seconds=25)) for start in starts]
+
+
+def paper(failures: int) -> dict:
+    return {"consecutive_failures": failures, "interval_seconds": 900.0, "last_run": None}
 
 
 def test_the_check_reads_the_stack_pc_over_ssh_and_is_not_pinned_to_it():
@@ -31,34 +41,75 @@ def test_the_check_reads_the_stack_pc_over_ssh_and_is_not_pinned_to_it():
         assert stack_pc in words
 
 
-def paper(failures: int) -> dict:
-    return {"consecutive_failures": failures, "interval_seconds": 900.0, "last_run": None}
+def test_it_came_back_at_the_first_line_logged_after_the_shutdown():
+    shutdown = "2026-12-24T19:10:09.123456789Z stopping\n"
+    assert check.came_back("") is None
+    assert check.came_back(shutdown) is None
+    log = f"{shutdown}2026-12-28T14:45:20.5Z later\n2026-12-28T14:45:19.5Z starting\nno stamp\n"
+    assert check.came_back(log) == datetime(2026, 12, 28, 14, 45, 19, tzinfo=UTC)
 
 
-def test_recovered_is_a_gateway_started_after_the_stop():
-    assert check.recovered(BACK)
-    assert not check.recovered(DOWN)
-    assert not check.recovered({**BACK, "Running": False})
-    assert not check.recovered({**DOWN, "Running": True})  # the start before the stop
+def test_only_a_start_during_a_collectors_run_is_by_itself():
+    """The first version passed on any later start, so on one made by hand days late."""
+    runs = passes(MONDAY_OPEN, 2)
+    assert check.by_itself(MONDAY_OPEN + timedelta(minutes=15, seconds=20), runs)
+    assert not check.by_itself(MONDAY_OPEN + timedelta(minutes=8), runs)
+    assert not check.by_itself(None, runs)
+    assert not check.by_itself(MONDAY_OPEN, [])
 
 
-def test_overdue_only_past_the_limit_and_only_while_down():
+def test_down_minutes_count_until_it_came_back():
+    runs = passes(MONDAY_OPEN, 9)
+    assert check.down_minutes(None, runs) == 120
+    assert check.down_minutes(MONDAY_OPEN + timedelta(minutes=30, seconds=20), runs) == 30
+
+
+def test_down_minutes_leave_out_a_closed_market_and_a_pc_that_was_off():
+    assert check.down_minutes(None, []) == 0
+    assert check.down_minutes(None, passes(datetime(2026, 12, 26, 15, tzinfo=UTC), 9)) == 0
+    assert check.down_minutes(None, passes(datetime(2026, 12, 28, 3, tzinfo=UTC), 9)) == 0
+    after_boot = passes(MONDAY_OPEN + timedelta(hours=3), 5)
+    assert check.down_minutes(None, passes(MONDAY_OPEN, 3) + after_boot) == 60
+
+
+def test_overdue_is_past_the_limit_even_once_it_is_back():
+    runs = passes(MONDAY_OPEN, 9)
+    in_time = MONDAY_OPEN + timedelta(minutes=75, seconds=20)
+    late = MONDAY_OPEN + timedelta(minutes=90, seconds=20)
+    assert not check.overdue(in_time, runs, paper(0))
+    assert check.overdue(late, runs, paper(0))
+    assert check.overdue(None, runs, paper(0))
+
+
+def test_overdue_while_down_also_counts_the_paper_jobs_failures():
     assert check.failing_minutes(paper(0)) == 0
-    assert not check.overdue(DOWN, paper(6))  # five intervals: 75 minutes, not past them
-    assert check.overdue(DOWN, paper(7))
-    assert not check.overdue(BACK, paper(7))
+    assert not check.overdue(None, [], paper(6))  # five intervals: 75 minutes, not past them
+    assert check.overdue(None, [], paper(7))
+    assert not check.overdue(MONDAY_OPEN, [], paper(7))
 
 
 @pytest.mark.parametrize(
-    ("state", "failures", "expected"), [(BACK, 0, (1, 0)), (DOWN, 1, (0, 0)), (DOWN, 7, (0, 1))]
+    ("log", "failures", "expected"),
+    [
+        ("2026-12-28T14:45:19.5Z starting", 0, (1, 0)),
+        ("2026-12-28T14:40:00.5Z starting", 0, (0, 0)),
+        ("", 1, (0, 0)),
+        ("", 7, (0, 1)),
+    ],
 )
-def test_main_prints_the_measures(monkeypatch, capsys, state, failures, expected):
-    answers = {
-        "inspect": json.dumps([{"State": state}]),
-        "exec": json.dumps({"jobs": {"paper": paper(failures)}}),
-    }
+def test_main_prints_the_measures(monkeypatch, capsys, tmp_path, log, failures, expected):
+    rows = [
+        {"slug": "scheduled-collectors", "started": "2026-12-24T19:00:02+00:00", "seconds": 25.0},
+        {"slug": "scheduled-ship", "started": "2026-12-28T14:39:50+00:00", "seconds": 60.0},
+        {"slug": "scheduled-collectors", "started": "2026-12-28T14:45:02+00:00", "seconds": 25.7},
+    ]
+    record = tmp_path / "job-runs.jsonl"
+    record.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    monkeypatch.setattr(check, "RUNS", record)
+    answers = {"logs": log, "exec": json.dumps({"jobs": {"paper": paper(failures)}})}
     monkeypatch.setattr(check, "_docker", lambda *argv: answers[argv[0]])
     assert check.main() == 0
     out = capsys.readouterr().out
+    assert "collectors job: 1 runs since the stop\n" in out
     assert f"gateway_recovered = {expected[0]}\n" in out
     assert f"gateway_overdue = {expected[1]}\n" in out
