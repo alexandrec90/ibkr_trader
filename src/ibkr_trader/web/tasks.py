@@ -194,9 +194,11 @@ CATALOG: tuple[TaskSpec, ...] = (
         "start-scheduler",
         "Scheduler",
         "Start / rebuild the scheduler container",
-        "docker compose --profile app up -d --build app: the `serve` collector that runs "
-        "every job below on its cadence, the monthly snapshot included.",
-        ("docker", "compose", "--profile", "app", "up", "-d", "--build", "app"),
+        "docker compose up -d --build app: the `serve` collector that runs every job below on "
+        "its cadence, the monthly snapshot included. Starts IB Gateway too where paper "
+        "trading is on.",
+        # No `--profile app`: it would leave ib-gateway out (docker-compose.yml, `app`).
+        ("docker", "compose", "up", "-d", "--build", "app"),
     ),
     TaskSpec(
         "run-job",

@@ -112,11 +112,13 @@ services:
       context: ..
       dockerfile: ibkr_trader/Dockerfile
     restart: unless-stopped
-    # The scheduler service: `docker compose --profile app up -d --build app` runs
-    # `ibkr-trader serve` (ingestion polls, Finnhub history backfill, sentiment scoring, raw
-    # pruning). Rebuild the image (--build) after code changes or they won't reach this
-    # container. Opt-in so the usual dev loop (db only + native app) stays unchanged.
-    # Naming `app` activates both of its profiles; `paper-true` is ib-gateway's above.
+    # The scheduler service: `docker compose up -d --build app` runs `ibkr-trader serve`
+    # (ingestion polls, Finnhub history backfill, sentiment scoring, raw pruning). Rebuild the
+    # image (--build) after code changes or they won't reach this container. Opt-in so the
+    # usual dev loop (db only + native app) stays unchanged.
+    # Naming `app` activates both of its profiles; `paper-true` is ib-gateway's above. Never
+    # add `--profile app` to a start: compose then activates that one alone, skipping
+    # ib-gateway even where paper trading is on.
     profiles: ["app", "paper-true"]
     env_file:
       - path: .env

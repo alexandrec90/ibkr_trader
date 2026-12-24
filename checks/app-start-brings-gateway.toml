@@ -1,0 +1,23 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`),
+# written by robo QA, which failed #277: the collectors job brought a stopped gateway back,
+# and the Tasks page's own start command did not.
+
+request = "Where paper trading is on, starting `app` by any command this project gives starts the IB gateway as well (#277)."
+symptom = "On 2026-12-24, with app and ib-gateway stopped, `docker compose --profile app up -d app` (the Tasks page's and the runbooks' command) started app and left ib-gateway exited, so the paper job had no gateway."
+asked = "2026-12-24"
+# The ibkr_trader collector stack (ib-gateway + app) runs on this PC.
+on = "DESKTOP-B9FC8VP"
+owner_switch = ['"{python}" "{checkout}\checks\app_start.py" switch']
+
+run = ['"{python}" "{checkout}\checks\app_start.py"']
+
+# The distinct start commands found and dry-run on the real stack; none found is not a pass.
+[measure.start_commands]
+min = 2
+
+[measure.starts_without_gateway]
+max = 0
+
+# The real containers: app up, started after the gateway stopped, and the gateway still down.
+[measure.gateway_left_behind]
+max = 0
