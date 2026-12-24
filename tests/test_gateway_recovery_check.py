@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,20 @@ spec.loader.exec_module(check)
 
 DOWN = {"Running": False, "StartedAt": "2026-12-24T19:09:42.07Z"}
 BACK = {"Running": True, "StartedAt": "2026-12-24T19:30:12.5Z"}
+
+
+def test_the_check_reads_the_stack_pc_over_ssh_and_is_not_pinned_to_it():
+    """devkit judges the deferred QA from the QA PC's own results. Pinned to the stack's PC,
+    the check was never measured there, so the deferral could only expire as a fail.
+    Each command starts with `ssh`: devkit holds such a step while that PC is off."""
+    stack_pc = "desktop-b9fc8vp"
+    text = SCRIPT.with_name("stopped-gateway-comes-back.toml").read_text(encoding="utf-8")
+    declared = tomllib.loads(text)
+    assert declared.get("on", "").lower() != stack_pc
+    for command in [*declared["run"], *declared["owner_switch"]]:
+        words = command.split()
+        assert words[0] == "ssh"
+        assert stack_pc in words
 
 
 def paper(failures: int) -> dict:
