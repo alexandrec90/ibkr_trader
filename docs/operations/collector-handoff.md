@@ -16,7 +16,7 @@ docker compose stop app            # on the source PC; db stays up
 uv run --extra archive python scripts/handoff.py export --from PC-A --to PC-B
 uv run --extra archive python scripts/handoff.py pending --host PC-B   # on PC-B
 uv run --extra archive python scripts/handoff.py import --host PC-B    # on PC-B
-docker compose --profile app up -d --build app                         # on PC-B
+docker compose up -d --build app                                       # on PC-B
 ```
 
 `--extra archive` is what brings boto3; a checkout synced without it cannot reach the bucket.

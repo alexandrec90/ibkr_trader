@@ -56,14 +56,15 @@ US-listed funds.
 2. Check the connection: `ibkr-trader ibkr-check` should print the `DU…` account and a
    delayed SPY quote.
 3. Make sure prices are fresh: the `app` container's ingestion must be running
-   (`docker compose --profile app up -d --build app`).
+   (`docker compose up -d --build app`).
 4. Dry run: `ibkr-trader paper plan`. It is read-only and prints the trades a rebalance
    would send now.
 5. Either trade once by hand during market hours with `ibkr-trader paper rebalance`, or
    let `serve` do it: `PAPER_TRADING_ENABLED=true` (and `GATEWAY_WATCH_ENABLED=true`, so
    a logged-out gateway reaches your phone), then rebuild the `app` container. With
-   `PAPER_TRADING_ENABLED=true` (spelled exactly so) in `.env`, starting `app` starts
-   `ib-gateway` too, so a gateway someone stopped comes back with the collector.
+   `PAPER_TRADING_ENABLED=true` (spelled exactly so) in `.env`, starting `app` by name
+   starts `ib-gateway` too, so a gateway someone stopped comes back with the collector.
+   Leave out `--profile app`: with it, compose starts `app` without the gateway.
 
 ## Two PCs
 
@@ -81,7 +82,7 @@ refresh.
   it must not keep the compose default `trader`. Rotating it takes four steps: run
   `ALTER ROLE trader PASSWORD '…'` (via `docker exec -i … psql`, with the value on
   stdin), set `POSTGRES_PASSWORD` in `.env` along with the password inside its
-  `DATABASE_URL`, then `docker compose --profile app up -d db app`, since the app's URL
+  `DATABASE_URL`, then `docker compose up -d db app`, since the app's URL
   is built from `POSTGRES_PASSWORD`.
 - **Memory is spent where the database is.** Heavy reads from the research PC are served
   by the collector's `db` container, which is capped by `DB_MEM_LIMIT`. Paper decisions
