@@ -1,0 +1,23 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`),
+# deferred by robo QA for #277: QA stopped the real gateway, and the PC went off the network
+# before the collectors job's answer could be read.
+
+request = "Where paper trading is on, a gateway that is stopped while `app` runs comes back by itself, well inside the 75 minutes the collectors job waits before it files a failure (#277)."
+symptom = "On 2026-12-23 every container was stopped; app and db came back and ib-gateway did not, so the paper job failed from the 2026-12-24 open with nothing listening at ib-gateway:4004."
+asked = "2026-12-24"
+# The ibkr_trader collector stack (ib-gateway + app) runs on this PC.
+on = "DESKTOP-B9FC8VP"
+# The `paper` job tries to connect only in US market hours, and its failure is what brings
+# the gateway back: nothing to judge until the PC is on and the market has been open.
+case = "gateway_recovered"
+owner_switch = ['"{python}" "{checkout}\checks\app_start.py" switch']
+
+run = ['"{python}" "{checkout}\checks\gateway_recovery.py"']
+
+# The gateway QA stopped at 2026-12-24 19:10:06 UTC is running again.
+[measure.gateway_recovered]
+min = 1
+
+# Still down after the paper job has failed for more than 75 minutes: red at once.
+[measure.gateway_overdue]
+max = 0
