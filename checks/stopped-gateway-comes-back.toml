@@ -18,10 +18,12 @@ owner_switch = ['ssh -n -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "p
 # Sent over stdin, so it measures the same whatever commit that PC's checkout is on.
 run = ['ssh -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "python -" < "{checkout}\checks\gateway_recovery.py"']
 
-# The gateway QA stopped at 2026-12-24 19:10:06 UTC is running again.
+# By itself: the gateway QA stopped at 2026-12-24 19:10:06 UTC was started again during a run
+# of the collectors job on that PC. A start at any other moment, by hand say, does not count.
 [measure.gateway_recovered]
 min = 1
 
-# Still down after the paper job has failed for more than 75 minutes: red at once.
+# Inside 75 minutes: the PC spent longer than that, in the hours `paper` connects, with the
+# gateway down, whether it came back since or not. Red at once.
 [measure.gateway_overdue]
 max = 0
