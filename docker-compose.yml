@@ -72,10 +72,13 @@ services:
     # Verify env var names against the image README before first run.
     image: ghcr.io/gnzsnz/ib-gateway:stable
     restart: unless-stopped
-    profiles: ["ibkr"] # opt-in: `docker compose --profile ibkr up -d`
-    # Left stopped while nothing trades (GATEWAY_WATCH_ENABLED defaults to false): it holds
-    # ~300 MB of the shared VM. Starting it again means turning the watch back on in .env.
-    # Capped anyway (294 MiB observed), so starting it again cannot bring the VM wedge back.
+    # `ibkr` is the opt-in by hand. The second profile is `paper-true` where .env turns the
+    # `paper` job on, which `app` also carries: starting `app` then starts this too (its
+    # `depends_on`). `unless-stopped` never undoes a `docker stop`, and devkit's collectors
+    # job names only `app`, so one stop of every container left paper trading with no
+    # gateway for a day (2026-12-23). Where paper is off, nothing starts it: ~300 MB of the
+    # shared VM. The cap keeps it from bringing the VM wedge back.
+    profiles: ["ibkr", "paper-${PAPER_TRADING_ENABLED:-false}"]
     mem_limit: ${GATEWAY_MEM_LIMIT:-512m}
     memswap_limit: ${GATEWAY_MEM_LIMIT:-512m}
     environment:
@@ -113,7 +116,8 @@ services:
     # `ibkr-trader serve` (ingestion polls, Finnhub history backfill, sentiment scoring, raw
     # pruning). Rebuild the image (--build) after code changes or they won't reach this
     # container. Opt-in so the usual dev loop (db only + native app) stays unchanged.
-    profiles: ["app"]
+    # Naming `app` activates both of its profiles; `paper-true` is ib-gateway's above.
+    profiles: ["app", "paper-true"]
     env_file:
       - path: .env
         required: false
@@ -128,6 +132,10 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      # Not required: with paper trading off its profile is inactive and compose skips it.
+      ib-gateway:
+        condition: service_started
+        required: false
     volumes:
       # Universe/keyword files stay host-editable (not baked into the image): edit + restart
       # the container, no rebuild needed. The image itself only carries code.

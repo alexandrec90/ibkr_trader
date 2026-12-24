@@ -61,7 +61,9 @@ US-listed funds.
    would send now.
 5. Either trade once by hand during market hours with `ibkr-trader paper rebalance`, or
    let `serve` do it: `PAPER_TRADING_ENABLED=true` (and `GATEWAY_WATCH_ENABLED=true`, so
-   a logged-out gateway reaches your phone), then rebuild the `app` container.
+   a logged-out gateway reaches your phone), then rebuild the `app` container. With
+   `PAPER_TRADING_ENABLED=true` (spelled exactly so) in `.env`, starting `app` starts
+   `ib-gateway` too, so a gateway someone stopped comes back with the collector.
 
 ## Two PCs
 
