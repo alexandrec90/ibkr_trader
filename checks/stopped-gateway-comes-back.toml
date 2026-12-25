@@ -15,15 +15,20 @@ case = "gateway_recovered"
 # That PC's own checkout, whose `.env` holds the paper-trading flag.
 owner_switch = ['ssh -n -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "python C:/Users/alexa/vs-code/ibkr_trader/checks/app_start.py switch"']
 
-# Sent over stdin, so it measures the same whatever commit that PC's checkout is on.
+# Sent over stdin, so it measures the same whatever commit that PC's checkout is on. It keeps
+# what it has seen there, in the project's `logs/gateway-recovery.json`: devkit's record of the
+# collectors job's runs, which says who started the gateway, goes back about a day and a half.
 run = ['ssh -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "python -" < "{checkout}\checks\gateway_recovery.py"']
 
-# By itself: the gateway QA stopped at 2026-12-24 19:10:06 UTC was started again during a run
-# of the collectors job on that PC. A start at any other moment, by hand say, does not count.
+# How many stopped gateways came back by themselves within 75 minutes, from the one QA stopped
+# at 2026-12-24 19:10:06 UTC on: started during a run of the collectors job on that PC, logged
+# in, and answering `app` over the API. A start by hand, or by Docker as the PC boots, does not
+# count, and the next stop can still show it.
 [measure.gateway_recovered]
 min = 1
 
-# Inside 75 minutes: the PC spent longer than that, in the hours `paper` connects, with the
-# gateway down, whether it came back since or not. Red at once.
+# Inside 75 minutes: since the last of those, the PC spent longer than that, in the hours
+# `paper` connects, with the gateway not logged in, whether it came back since or not; or the
+# gateway cannot be used now and `paper` has failed for that long. Red at once.
 [measure.gateway_overdue]
 max = 0
