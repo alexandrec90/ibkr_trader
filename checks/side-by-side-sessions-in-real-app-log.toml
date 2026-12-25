@@ -17,8 +17,10 @@ owner_switch = ['ssh -n -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "p
 
 # The streams are joined on that PC: joined here, ssh's own message would go to the file too,
 # and devkit could not tell that the PC is off. 100 hours reach back over a long weekend.
+# A doubled quote is one quote there: `cmd`, which that PC's ssh login starts, does not take
+# single ones off.
 run = [
-  '''ssh -n -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "cmd /c 'docker logs --timestamps --since 100h ibkr_trader-app-1 2>&1'" > "{work}\app.log"''',
+  '''ssh -n -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "cmd /c ""docker logs --timestamps --since 100h ibkr_trader-app-1 2>&1""" > "{work}\app.log"''',
   '"{python}" "{checkout}\checks\gateway_side_by_side.py" "{work}\app.log"',
 ]
 

@@ -1,0 +1,22 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`), for
+# what robo QA of #291 found.
+
+request = "Once the PC that runs the stack answers, the checks that read `app`'s log over ssh get that log, whole, through the shell its ssh login starts, so they can wait for two sessions open at once and judge them (#291)."
+symptom = "The command wrapped `docker logs` in single quotes, which `cmd` does not take off. Over ssh it exited 1 with `''docker' is not recognized as an internal or external command`, so the check would have failed the moment that PC answered."
+asked = "2026-12-25"
+# This PC's ssh login starts `cmd`, as desktop-b9fc8vp's does, and it can be read now.
+on = "DESKTOP-900MT6F"
+# Docker has to be running here, with a container that logged something.
+case = "commands_read"
+
+# Each check's own command, as committed, sent over real ssh to this PC and to the log of a
+# container that runs here. What comes back is compared with that log read without ssh.
+run = ['"{python}" "{checkout}\checks\app_log_read.py" "{work}"']
+
+# The checks whose command brought the log back whole.
+[measure.commands_read]
+min = 3
+
+# The checks whose command failed, or brought back something else.
+[measure.commands_not_read]
+max = 0
