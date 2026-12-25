@@ -23,7 +23,8 @@ run = [
 ]
 
 # Real sessions of `app` with the real gateway that closed after an exchange of data, in a job
-# that did not fail: known without the line `gateway_recovery.py` takes for a connection.
+# that did not fail: known without the line `gateway_recovery.py` takes for a connection. The
+# `gateway` and `paper` jobs may each have one open at once, and both count.
 [measure.answered_sessions]
 min = 1
 

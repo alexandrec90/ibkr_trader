@@ -133,6 +133,18 @@ def test_connections_are_the_ones_the_job_could_use():
     assert check.connections(refused + usable + later) == [after(minutes=15)]
 
 
+def test_a_failed_probe_takes_nothing_back_from_the_paper_session_it_ran_beside():
+    """The two jobs run on threads of their own, so their lines are mixed in the log."""
+    probing = line(after(seconds=30), CONNECTING.replace("clientId 1.", "clientId 99."))
+    probe_failed = line(after(seconds=45), PAPER_FAILED.replace("paper", "gateway"))
+    assert check.connections(connected(MONDAY_OPEN) + probing + probe_failed) == (
+        check.connections(connected(MONDAY_OPEN))
+    )
+    # A session cut off long ago waits for no connection: this one is paper's.
+    late = connected(after(minutes=15)) + line(after(minutes=16), PAPER_FAILED)
+    assert check.connections(probing + late) == []
+
+
 def test_answered_is_between_the_login_and_the_next_stop():
     outage = {"login": after(minutes=16), "until": after(hours=1)}
     assert check.answered(outage, [after(minutes=30)])
