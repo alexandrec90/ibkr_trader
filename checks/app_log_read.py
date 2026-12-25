@@ -19,6 +19,7 @@ import socket
 import subprocess
 import sys
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 STACK_PC = "desktop-b9fc8vp"
@@ -56,8 +57,10 @@ def docker(*args: str) -> list[str]:
     return text.splitlines() if done.returncode == 0 else []
 
 
-def direct(container: str, since: str) -> list[str]:
-    return docker("logs", "--timestamps", "--since", since, container)
+def direct(container: str, command: str) -> list[str]:
+    """The container's log over the time `command` asks for, read without ssh."""
+    since = re.search(r"--since (\S+)", command)
+    return docker("logs", "--timestamps", "--since", since[1] if since else "0", container)
 
 
 def whole(before: list[str], got: list[str], after: list[str]) -> bool:
@@ -68,29 +71,37 @@ def whole(before: list[str], got: list[str], after: list[str]) -> bool:
     return bool(before) and all(line in kept for line in before if line in still_there)
 
 
+def reads(command: str, container: str, work: Path) -> tuple[bool, str]:
+    """Whether `command` brings back the log of `container` whole, and what it did."""
+    work.mkdir(parents=True, exist_ok=True)
+    before = direct(container, command)
+    line = sent_here(command, socket.gethostname().lower(), container, work)
+    done = subprocess.run(line, shell=True, check=False)  # noqa: S602 - the committed command
+    log = work / "app.log"
+    got = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.exists() else []
+    said = f"exit {done.returncode}, {len(got)} lines, {len(before)} without ssh: {got[:1]}"
+    return done.returncode == 0 and whole(before, got, direct(container, command)), said
+
+
 def main(argv: list[str]) -> int:
-    work = Path(argv[0])
-    read = {"commands_read": 0, "commands_not_read": 0}
-    for name, command in commands(Path(__file__).parent).items():
-        since = re.search(r"--since (\S+)", command)
-        window = since[1] if since else "100h"
-        names = docker("ps", "--format", "{{.Names}}")
-        container = next((one for one in names if direct(one, window)), "")
-        if not container:
-            print(f"{name}: no container runs here to be read")
-            continue
-        before = direct(container, window)
-        line = sent_here(command, socket.gethostname().lower(), container, work)
-        done = subprocess.run(line, shell=True, check=False)  # noqa: S602 - the committed command
-        log = work / "app.log"
-        got = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.exists() else []
-        good = done.returncode == 0 and whole(before, got, direct(container, window))
-        read["commands_read" if good else "commands_not_read"] += 1
-        print(f"{name}: exit {done.returncode}, {len(got)} of {len(before)} lines of {container}")
-        if not good:
-            print(f"  it brought back: {got[:2]}")
-    for name, value in read.items():
-        print(f"{name} = {value}")
+    found = commands(Path(__file__).parent)
+    names = docker("ps", "--format", "{{.Names}}")
+    window = next(iter(found.values()), "")
+    container = next((name for name in names if direct(name, window)), "")
+    good = []
+    if container:
+        # At once: a login by this PC's name can take many seconds.
+        with ThreadPoolExecutor() as pool:
+            one = {
+                name: pool.submit(reads, command, container, Path(argv[0]) / name)
+                for name, command in found.items()
+            }
+        for name, result in one.items():
+            was_read, said = result.result()
+            good.append(was_read)
+            print(f"{name}, the log of {container}: {said}")
+    print(f"commands_read = {good.count(True)}")
+    print(f"commands_not_read = {good.count(False)}")
     return 0
 
 
