@@ -22,8 +22,9 @@ run = ['ssh -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "python -" < "
 
 # How many stopped gateways came back by themselves within 75 minutes, from the one QA stopped
 # at 2026-12-24 19:10:06 UTC on: started during a run of the collectors job on that PC, logged
-# in, and answering `app` over the API. A start by hand, or by Docker as the PC boots, does not
-# count, and the next stop can still show it.
+# in, and answering `app` over the API: asked live, or read from `app`'s own log for a gateway
+# that Docker's daily engine restart has stopped since. A start by hand, or by Docker as the PC
+# boots, does not count, and the next stop can still show it.
 [measure.gateway_recovered]
 min = 1
 
