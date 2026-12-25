@@ -1,4 +1,4 @@
-"""`checks/gateway_recovery.py`: whether the gateway QA stopped came back by itself."""
+"""`checks/gateway_recovery.py`: whether a gateway that was stopped came back by itself."""
 
 import importlib.util
 import json
@@ -15,6 +15,12 @@ check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
 MONDAY_OPEN = datetime(2026, 12, 28, 14, 30, 2, tzinfo=UTC)
+LONG_AGO = datetime(2026, 12, 1, tzinfo=UTC)
+GOOD = {"by_itself": True, "usable": True, "down": 15}
+
+
+def after(**elapsed: float) -> datetime:
+    return MONDAY_OPEN + timedelta(**elapsed)
 
 
 def passes(first: datetime, count: int) -> list:
@@ -25,6 +31,22 @@ def passes(first: datetime, count: int) -> list:
 
 def paper(failures: int) -> dict:
     return {"consecutive_failures": failures, "interval_seconds": 900.0, "last_run": None}
+
+
+def line(when: datetime, text: str) -> str:
+    return f"{when:%Y-%m-%dT%H:%M:%S}.123456789Z {text}\n"
+
+
+def stopped(when: datetime) -> str:
+    return line(when, ".> Received SIGINT or SIGTERM. Shutting down IB Gateway.")
+
+
+def started(when: datetime) -> str:
+    return line(when, ".> Starting IBC/IB gateway")
+
+
+def logged_in(when: datetime) -> str:
+    return line(when, "2026-12-28 09:45:29:699 IBC: Login has completed")
 
 
 def test_the_check_reads_the_stack_pc_over_ssh_and_is_not_pinned_to_it():
@@ -41,75 +63,163 @@ def test_the_check_reads_the_stack_pc_over_ssh_and_is_not_pinned_to_it():
         assert stack_pc in words
 
 
-def test_it_came_back_at_the_first_line_logged_after_the_shutdown():
-    shutdown = "2026-12-24T19:10:09.123456789Z stopping\n"
-    assert check.came_back("") is None
-    assert check.came_back(shutdown) is None
-    log = f"{shutdown}2026-12-28T14:45:20.5Z later\n2026-12-28T14:45:19.5Z starting\nno stamp\n"
-    assert check.came_back(log) == datetime(2026, 12, 28, 14, 45, 19, tzinfo=UTC)
+def test_log_events_are_the_stops_starts_and_logins_since_the_first_stop():
+    log = (
+        logged_in(check.QA_STOP - timedelta(hours=1))
+        + stopped(MONDAY_OPEN)
+        + line(MONDAY_OPEN, ".> Stopping IBC.")
+        + started(after(minutes=15))
+        + logged_in(after(minutes=16))
+        + "no stamp: Login has completed\n"
+    )
+    assert sorted(check.log_events(log)) == [
+        (after(microseconds=0), "stop"),
+        (after(minutes=15), "start"),
+        (after(minutes=16), "login"),
+    ]
+
+
+def test_outages_run_from_a_stop_to_the_login_after_it():
+    assert check.outages(set()) == [{"stop": check.QA_STOP, "start": None, "login": None}]
+    back, login, again = after(seconds=20), after(seconds=40), after(days=1)
+    events = {(back, "start"), (login, "login"), (after(hours=9), "login"), (again, "stop")}
+    assert check.outages(events) == [
+        {"stop": check.QA_STOP, "start": back, "login": login},
+        {"stop": again, "start": None, "login": None},
+    ]
+
+
+def test_a_gateway_stopped_before_it_logged_in_is_in_the_same_outage():
+    events = {(after(minutes=0), "start"), (after(minutes=5), "stop")}
+    assert check.outages(events) == [{"stop": check.QA_STOP, "start": None, "login": None}]
+    events |= {(after(minutes=15), "start"), (after(minutes=16), "login")}
+    (only,) = check.outages(events)
+    assert (only["start"], only["login"]) == (after(minutes=15), after(minutes=16))
 
 
 def test_only_a_start_during_a_collectors_run_is_by_itself():
     """The first version passed on any later start, so on one made by hand days late."""
     runs = passes(MONDAY_OPEN, 2)
-    assert check.by_itself(MONDAY_OPEN + timedelta(minutes=15, seconds=20), runs)
-    assert not check.by_itself(MONDAY_OPEN + timedelta(minutes=8), runs)
-    assert not check.by_itself(None, runs)
-    assert not check.by_itself(MONDAY_OPEN, [])
+    assert check.by_itself(after(minutes=15, seconds=20), runs, LONG_AGO) is True
+    assert check.by_itself(after(minutes=8), runs, LONG_AGO) is False
+    # Docker brought it back with every other container as the PC booted.
+    booted = after(minutes=15, seconds=15)
+    assert check.by_itself(after(minutes=15, seconds=20), runs, booted) is False
 
 
-def test_down_minutes_count_until_it_came_back():
+def test_a_start_is_not_judged_before_the_run_that_made_it_is_recorded():
+    assert check.by_itself(after(minutes=30, seconds=20), passes(MONDAY_OPEN, 2), LONG_AGO) is None
+    assert check.by_itself(MONDAY_OPEN, [], LONG_AGO) is None
+
+
+def test_down_minutes_count_from_the_stop_until_the_login():
     runs = passes(MONDAY_OPEN, 9)
-    assert check.down_minutes(None, runs) == 120
-    assert check.down_minutes(MONDAY_OPEN + timedelta(minutes=30, seconds=20), runs) == 30
+    assert check.down_minutes(check.QA_STOP, None, runs) == 120
+    assert check.down_minutes(check.QA_STOP, after(minutes=30, seconds=20), runs) == 30
+    assert check.down_minutes(after(minutes=50), None, runs) == 60
 
 
 def test_down_minutes_leave_out_a_closed_market_and_a_pc_that_was_off():
-    assert check.down_minutes(None, []) == 0
-    assert check.down_minutes(None, passes(datetime(2026, 12, 26, 15, tzinfo=UTC), 9)) == 0
-    assert check.down_minutes(None, passes(datetime(2026, 12, 28, 3, tzinfo=UTC), 9)) == 0
-    after_boot = passes(MONDAY_OPEN + timedelta(hours=3), 5)
-    assert check.down_minutes(None, passes(MONDAY_OPEN, 3) + after_boot) == 60
+    def down(runs: list) -> float:
+        return check.down_minutes(check.QA_STOP, None, runs)
+
+    assert down([]) == 0
+    assert down(passes(datetime(2026, 12, 26, 15, tzinfo=UTC), 9)) == 0
+    assert down(passes(datetime(2026, 12, 28, 3, tzinfo=UTC), 9)) == 0
+    assert down(passes(MONDAY_OPEN, 3) + passes(after(hours=3), 5)) == 60
 
 
-def test_overdue_is_past_the_limit_even_once_it_is_back():
-    runs = passes(MONDAY_OPEN, 9)
-    in_time = MONDAY_OPEN + timedelta(minutes=75, seconds=20)
-    late = MONDAY_OPEN + timedelta(minutes=90, seconds=20)
-    assert not check.overdue(in_time, runs, paper(0))
-    assert check.overdue(late, runs, paper(0))
-    assert check.overdue(None, runs, paper(0))
-
-
-def test_overdue_while_down_also_counts_the_paper_jobs_failures():
+def test_failing_minutes_are_the_intervals_between_failures():
     assert check.failing_minutes(paper(0)) == 0
-    assert not check.overdue(None, [], paper(6))  # five intervals: 75 minutes, not past them
-    assert check.overdue(None, [], paper(7))
-    assert not check.overdue(MONDAY_OPEN, [], paper(7))
+    assert check.failing_minutes(paper(6)) == 75
+
+
+def test_judge_keeps_what_an_earlier_measurement_saw():
+    start = after(minutes=15, seconds=20)
+    outage = {"stop": check.QA_STOP, "start": start, "login": after(minutes=16)}
+    first = check.judge(outage, {}, passes(MONDAY_OPEN, 3), LONG_AGO)
+    assert first == {"by_itself": True, "usable": False, "down": 15}
+    trimmed = passes(after(days=2), 3)
+    assert check.judge(outage, first, trimmed, LONG_AGO) == first
+    assert check.judge({**outage, "login": None}, {}, [], LONG_AGO)["by_itself"] is None
 
 
 @pytest.mark.parametrize(
-    ("log", "failures", "expected"),
+    ("judged", "failures", "expected"),
     [
-        ("2026-12-28T14:45:19.5Z starting", 0, (1, 0)),
-        ("2026-12-28T14:40:00.5Z starting", 0, (0, 0)),
-        ("", 1, (0, 0)),
-        ("", 7, (0, 1)),
+        ([GOOD], 0, (1, 0)),
+        ([{**GOOD, "down": 75}], 0, (1, 0)),
+        ([{**GOOD, "down": 90}], 0, (0, 1)),  # back by itself, and late
+        ([{**GOOD, "by_itself": False}], 0, (0, 0)),
+        ([{**GOOD, "by_itself": None}], 0, (0, 0)),
+        ([{**GOOD, "usable": False}], 6, (0, 0)),
+        ([{**GOOD, "usable": False}], 7, (0, 1)),  # up, and `paper` still fails
+        ([GOOD], 7, (1, 0)),  # `paper` fails for another reason
+        ([{**GOOD, "by_itself": False}, GOOD], 0, (1, 0)),  # a later stop can still show it
+        ([{**GOOD, "down": 90}, GOOD], 0, (1, 0)),  # late once, and in time since
+        ([GOOD, {**GOOD, "down": 90}], 0, (1, 1)),
     ],
 )
-def test_main_prints_the_measures(monkeypatch, capsys, tmp_path, log, failures, expected):
-    rows = [
-        {"slug": "scheduled-collectors", "started": "2026-12-24T19:00:02+00:00", "seconds": 25.0},
-        {"slug": "scheduled-ship", "started": "2026-12-28T14:39:50+00:00", "seconds": 60.0},
-        {"slug": "scheduled-collectors", "started": "2026-12-28T14:45:02+00:00", "seconds": 25.7},
-    ]
+def test_measures(judged, failures, expected):
+    assert check.measures(judged, paper(failures)) == expected
+
+
+@pytest.fixture
+def stack(monkeypatch, tmp_path):
+    """`main` over a stack PC: `stack["log"]` is the gateway's, `stack["runs"]` the job's."""
+    state = {"log": "", "runs": [], "failures": 0, "api": 0}
     record = tmp_path / "job-runs.jsonl"
-    record.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     monkeypatch.setattr(check, "RUNS", record)
-    answers = {"logs": log, "exec": json.dumps({"jobs": {"paper": paper(failures)}})}
-    monkeypatch.setattr(check, "_docker", lambda *argv: answers[argv[0]])
+    monkeypatch.setattr(check, "KEPT", tmp_path / "logs" / "gateway-recovery.json")
+
+    def docker(*argv: str) -> tuple[int, str]:
+        if "ibkr-check" in argv:
+            return state["api"], ""
+        if argv[0] == "exec":
+            return 0, json.dumps({"jobs": {"paper": paper(state["failures"])}})
+        return 0, state["log"] if argv[0] == "logs" else "2026-12-01T00:00:00.5Z\n"
+
+    monkeypatch.setattr(check, "_run", docker)
+
+    def write() -> None:
+        rows = [{"slug": "scheduled-ship", "started": "2026-12-28T14:39:50+00:00", "seconds": 60}]
+        rows += [
+            {"slug": "scheduled-collectors", "started": began.isoformat(), "seconds": 25.0}
+            for began, _ in state["runs"]
+        ]
+        record.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    state["write"] = write
+    return state
+
+
+def measured(stack, capsys) -> tuple[bool, bool]:
+    stack["write"]()
     assert check.main() == 0
-    out = capsys.readouterr().out
-    assert "collectors job: 1 runs since the stop\n" in out
-    assert f"gateway_recovered = {expected[0]}\n" in out
-    assert f"gateway_overdue = {expected[1]}\n" in out
+    out = capsys.readouterr().out.splitlines()
+    assert "gateway_overdue = 0" in out or "gateway_overdue = 1" in out
+    return "gateway_recovered = 1" in out, "gateway_overdue = 1" in out
+
+
+def test_a_recovery_still_counts_once_its_evidence_is_gone(stack, capsys):
+    """devkit keeps about 35 hours of runs: the check read 1, then 0 two days later."""
+    stack["runs"] = passes(MONDAY_OPEN, 3)
+    assert measured(stack, capsys) == (False, False)
+    stack["log"] = started(after(minutes=15, seconds=20)) + logged_in(after(minutes=16))
+    assert measured(stack, capsys) == (True, False)
+    stack.update(runs=passes(after(days=3), 9), log="", api=1)
+    assert measured(stack, capsys) == (True, False)
+
+
+def test_a_gateway_that_comes_back_unusable_has_not_recovered(stack, capsys):
+    stack["runs"] = passes(MONDAY_OPEN, 4)
+    stack["log"] = started(after(minutes=15, seconds=20))
+    assert measured(stack, capsys) == (False, False)
+    stack.update(log=stack["log"] + logged_in(after(minutes=16)), api=1, failures=7)
+    assert measured(stack, capsys) == (False, True)
+
+
+def test_a_docker_that_cannot_answer_ends_the_measurement(monkeypatch):
+    monkeypatch.setattr(check, "_run", lambda *argv: (1, "no such container"))
+    with pytest.raises(SystemExit, match="no such container"):
+        check.main()
