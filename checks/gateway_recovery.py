@@ -13,6 +13,10 @@ from the stop to the login after it, and prints `name = value` lines:
   the PC was on and `paper` was due to connect, even if it has come back since; or when it
   is not usable now and `paper` has failed for that long.
 
+Docker's engine restarts daily, which stops the gateway cleanly and boots it again. So an
+outage may be read only once the gateway has been stopped since: whether it answered then is
+read from `app`'s own log, and only the newest outage is asked live.
+
 The evidence does not last: devkit trims its record of the collectors job's runs to about a
 day and a half, and a recreated container starts an empty log. So what was read is kept in
 KEPT, on the PC the stack runs on, and each measurement adds to it.
@@ -54,6 +58,12 @@ PC_OFF = timedelta(minutes=30)
 SLACK = timedelta(seconds=30)
 # Docker starts every `unless-stopped` container together as the PC boots, `db` among them.
 BOOT = timedelta(minutes=2)
+BOOTED = "starting PostgreSQL"
+# What `app` logs as a job opens a connection to the gateway, once it is usable, and when a
+# job that needed it failed all the same (one logged into the wrong account, say).
+CONNECTING = "Connecting to ib-gateway"
+CONNECTED = "Synchronization complete"
+JOB_FAILED = ("scheduled job 'paper' failed", "scheduled job 'gateway' failed")
 
 Run = tuple[datetime, datetime]
 Event = tuple[datetime, str]
@@ -64,18 +74,47 @@ def _when(stamp: str) -> datetime:
     return datetime.fromisoformat(stamp[:19]).replace(tzinfo=UTC)
 
 
+def _stamped(log: str) -> list[tuple[datetime, str]]:
+    """The lines of `log` (`docker logs --timestamps`) since QA_STOP, each with its time."""
+    lines = [
+        (_when(line), line)
+        for line in log.splitlines()
+        if line[:4].isdigit() and line[10:11] == "T"
+    ]
+    return [(when, line) for when, line in lines if when >= QA_STOP]
+
+
 def log_events(log: str) -> set[Event]:
-    """Each stop, start and login in `log` (`docker logs --timestamps`) since QA_STOP."""
-    found = set()
-    for line in log.splitlines():
-        for mark, kind in MARKS.items():
-            if mark in line and line[:4].isdigit() and line[10:11] == "T":
-                found.add((_when(line), kind))
-    return {event for event in found if event[0] >= QA_STOP}
+    """Each stop, start and login in the gateway's log."""
+    return {
+        (when, kind) for when, line in _stamped(log) for mark, kind in MARKS.items() if mark in line
+    }
+
+
+def boots(log: str) -> set[datetime]:
+    """Each time `db` started, in its own log."""
+    return {when for when, line in _stamped(log) if BOOTED in line}
+
+
+def connections(log: str) -> list[datetime]:
+    """When a job of `app` had a usable connection to the gateway, in `app`'s log."""
+    found: list[datetime] = []
+    in_session = False
+    for when, line in _stamped(log):
+        if CONNECTING in line:
+            in_session = False
+        elif CONNECTED in line:
+            found.append(when)
+            in_session = True
+        elif in_session and any(mark in line for mark in JOB_FAILED):
+            found.pop()
+            in_session = False
+    return found
 
 
 def outages(events: set[Event]) -> list[dict]:
-    """Each stop with the first start and the login that followed it, None when none has.
+    """Each stop with the first start and the login that followed it, and the stop `until`
+    which that login held: None when there is none.
 
     A gateway stopped again before it logged in is still in the same outage.
     """
@@ -84,7 +123,9 @@ def outages(events: set[Event]) -> list[dict]:
     for when, kind in sorted(events | {(QA_STOP, STOP)}):
         if kind == STOP:
             if down is None:
-                down = {"stop": when, "login": None}
+                if found:
+                    found[-1]["until"] = when
+                down = {"stop": when, "login": None, "until": None}
                 found.append(down)
             down["start"] = None
         elif down is not None and kind == START:
@@ -102,12 +143,20 @@ def collectors_runs(record: str) -> list[Run]:
     return sorted((began, began + took) for began, took in runs if began > QA_STOP)
 
 
-def by_itself(start: datetime, runs: list[Run], booted: datetime) -> bool | None:
+def by_itself(start: datetime, runs: list[Run], booted: set[datetime]) -> bool | None:
     """Whether the collectors job made this start; None until a run that could have made it
     is in the record, which has a run only once it is over."""
     if any(began <= start <= ended + SLACK for began, ended in runs):
-        return abs(start - booted) > BOOT
+        return all(abs(start - boot) > BOOT for boot in booted)
     return False if runs and runs[-1][0] > start else None
+
+
+def answered(outage: dict, connected: list[datetime]) -> bool:
+    """Whether `app` had a usable connection between this outage's login and the next stop."""
+    login, until = outage["login"], outage["until"]
+    if login is None:
+        return False
+    return any(login <= when and (until is None or when < until) for when in connected)
 
 
 def down_minutes(stop: datetime, login: datetime | None, runs: list[Run]) -> float:
@@ -134,7 +183,13 @@ def failing_minutes(paper: dict) -> float:
     return max(paper["consecutive_failures"] - 1, 0) * paper["interval_seconds"] / 60
 
 
-def judge(outage: dict, before: dict, runs: list[Run], booted: datetime) -> dict:
+def judge(
+    outage: dict,
+    before: dict,
+    runs: list[Run],
+    booted: set[datetime],
+    connected: list[datetime],
+) -> dict:
     """What is known of `outage`: what `before` had, and what the record shows now."""
     own = before.get("by_itself")
     if own is None and outage["login"]:
@@ -142,7 +197,7 @@ def judge(outage: dict, before: dict, runs: list[Run], booted: datetime) -> dict
     down = down_minutes(outage["stop"], outage["login"], runs)
     return {
         "by_itself": own,
-        "usable": before.get("usable", False),
+        "usable": before.get("usable", False) or answered(outage, connected),
         "down": max(down, before.get("down", 0)),
     }
 
@@ -181,6 +236,11 @@ def _docker(*argv: str) -> str:
     return out
 
 
+def _log(container: str) -> str:
+    since = QA_STOP.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _docker("logs", "--timestamps", "--since", since, container)
+
+
 def answers() -> bool:
     """Whether the gateway answers `app` over the API: a read-only connection."""
     return _run("exec", APP, "ibkr-trader", "ibkr-check")[0] == 0
@@ -188,10 +248,11 @@ def answers() -> bool:
 
 def main() -> int:
     kept = json.loads(KEPT.read_text(encoding="utf-8")) if KEPT.exists() else {}
-    since = QA_STOP.strftime("%Y-%m-%dT%H:%M:%SZ")
-    events = log_events(_docker("logs", "--timestamps", "--since", since, GATEWAY))
+    events = log_events(_log(GATEWAY))
     events |= {(_when(stamp), kind) for stamp, kind in kept.get("events", [])}
-    booted = _when(_docker("inspect", "--format", "{{.State.StartedAt}}", DB))
+    booted = boots(_log(DB)) | {_when(stamp) for stamp in kept.get("boots", [])}
+    booted.add(_when(_docker("inspect", "--format", "{{.State.StartedAt}}", DB)))
+    connected = connections(_log(APP))
     paper = json.loads(_docker("exec", APP, "cat", ARTIFACT))["jobs"]["paper"]
     runs = collectors_runs(RUNS.read_text(encoding="utf-8"))
 
@@ -199,7 +260,7 @@ def main() -> int:
     before = kept.get("judged", {})
     judged = {
         outage["stop"].isoformat(): judge(
-            outage, before.get(outage["stop"].isoformat(), {}), runs, booted
+            outage, before.get(outage["stop"].isoformat(), {}), runs, booted, connected
         )
         for outage in found
     }
@@ -207,9 +268,13 @@ def main() -> int:
     if found[-1]["login"] and not latest["usable"]:
         latest["usable"] = answers()
 
-    rows = [[when.isoformat(), kind] for when, kind in sorted(events)]
+    seen = {
+        "events": [[when.isoformat(), kind] for when, kind in sorted(events)],
+        "boots": [when.isoformat() for when in sorted(booted)],
+        "judged": judged,
+    }
     KEPT.parent.mkdir(parents=True, exist_ok=True)
-    KEPT.write_text(json.dumps({"events": rows, "judged": judged}, indent=1), encoding="utf-8")
+    KEPT.write_text(json.dumps(seen, indent=1), encoding="utf-8")
 
     for outage in found:
         one = judged[outage["stop"].isoformat()]

@@ -15,7 +15,9 @@ check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
 MONDAY_OPEN = datetime(2026, 12, 28, 14, 30, 2, tzinfo=UTC)
-LONG_AGO = datetime(2026, 12, 1, tzinfo=UTC)
+LONG_AGO = {datetime(2026, 12, 1, tzinfo=UTC)}
+CONNECTING = "INFO:ib_async.client:Connecting to ib-gateway:4004 with clientId 1..."
+PAPER_FAILED = "ERROR:ibkr_trader.scheduler:scheduled job 'paper' failed"
 GOOD = {"by_itself": True, "usable": True, "down": 15}
 
 
@@ -49,6 +51,10 @@ def logged_in(when: datetime) -> str:
     return line(when, "2026-12-28 09:45:29:699 IBC: Login has completed")
 
 
+def connected(when: datetime) -> str:
+    return line(when, CONNECTING) + line(when, "INFO:ib_async.ib:Synchronization complete")
+
+
 def test_the_check_reads_the_stack_pc_over_ssh_and_is_not_pinned_to_it():
     """devkit judges the deferred QA from the QA PC's own results. Pinned to the stack's PC,
     the check was never measured there, so the deferral could only expire as a fail.
@@ -80,18 +86,20 @@ def test_log_events_are_the_stops_starts_and_logins_since_the_first_stop():
 
 
 def test_outages_run_from_a_stop_to_the_login_after_it():
-    assert check.outages(set()) == [{"stop": check.QA_STOP, "start": None, "login": None}]
+    never = {"start": None, "login": None, "until": None}
+    assert check.outages(set()) == [{**never, "stop": check.QA_STOP}]
     back, login, again = after(seconds=20), after(seconds=40), after(days=1)
     events = {(back, "start"), (login, "login"), (after(hours=9), "login"), (again, "stop")}
     assert check.outages(events) == [
-        {"stop": check.QA_STOP, "start": back, "login": login},
-        {"stop": again, "start": None, "login": None},
+        {"stop": check.QA_STOP, "start": back, "login": login, "until": again},
+        {**never, "stop": again},
     ]
 
 
 def test_a_gateway_stopped_before_it_logged_in_is_in_the_same_outage():
     events = {(after(minutes=0), "start"), (after(minutes=5), "stop")}
-    assert check.outages(events) == [{"stop": check.QA_STOP, "start": None, "login": None}]
+    (only,) = check.outages(events)
+    assert only == {"stop": check.QA_STOP, "start": None, "login": None, "until": None}
     events |= {(after(minutes=15), "start"), (after(minutes=16), "login")}
     (only,) = check.outages(events)
     assert (only["start"], only["login"]) == (after(minutes=15), after(minutes=16))
@@ -103,8 +111,34 @@ def test_only_a_start_during_a_collectors_run_is_by_itself():
     assert check.by_itself(after(minutes=15, seconds=20), runs, LONG_AGO) is True
     assert check.by_itself(after(minutes=8), runs, LONG_AGO) is False
     # Docker brought it back with every other container as the PC booted.
-    booted = after(minutes=15, seconds=15)
+    # An older boot than the newest one counts too.
+    booted = {after(minutes=15, seconds=15), after(days=1)}
     assert check.by_itself(after(minutes=15, seconds=20), runs, booted) is False
+
+
+def test_boots_are_every_start_of_the_database():
+    text = "2026-12-28 14:30:02.355 UTC [1] LOG:  starting PostgreSQL 16.6 on x86_64-pc-linux-musl"
+    log = line(MONDAY_OPEN, text) + line(after(hours=1), "LOG:  received fast shutdown request")
+    assert check.boots(log + line(after(days=1), text)) == {MONDAY_OPEN, after(days=1)}
+
+
+def test_connections_are_the_ones_the_job_could_use():
+    refused = line(MONDAY_OPEN, CONNECTING) + line(after(seconds=2), PAPER_FAILED)
+    usable = connected(after(minutes=15)) + line(after(minutes=16), "INFO:other")
+    wrong_account = connected(after(minutes=30)) + line(after(minutes=31), PAPER_FAILED)
+    # A failure to connect afterwards takes nothing back from the session before it.
+    later = line(after(minutes=45), CONNECTING) + line(after(minutes=46), PAPER_FAILED)
+    log = refused + usable + wrong_account
+    assert check.connections(log) == [after(minutes=15)]
+    assert check.connections(refused + usable + later) == [after(minutes=15)]
+
+
+def test_answered_is_between_the_login_and_the_next_stop():
+    outage = {"login": after(minutes=16), "until": after(hours=1)}
+    assert check.answered(outage, [after(minutes=30)])
+    assert not check.answered(outage, [after(minutes=15), after(hours=2)])
+    assert check.answered({**outage, "until": None}, [after(hours=2)])
+    assert not check.answered({"login": None, "until": None}, [after(hours=2)])
 
 
 def test_a_start_is_not_judged_before_the_run_that_made_it_is_recorded():
@@ -136,12 +170,14 @@ def test_failing_minutes_are_the_intervals_between_failures():
 
 def test_judge_keeps_what_an_earlier_measurement_saw():
     start = after(minutes=15, seconds=20)
-    outage = {"stop": check.QA_STOP, "start": start, "login": after(minutes=16)}
-    first = check.judge(outage, {}, passes(MONDAY_OPEN, 3), LONG_AGO)
-    assert first == {"by_itself": True, "usable": False, "down": 15}
+    outage = {"stop": check.QA_STOP, "start": start, "login": after(minutes=16), "until": None}
+    runs = passes(MONDAY_OPEN, 3)
+    assert check.judge(outage, {}, runs, LONG_AGO, []) == {**GOOD, "usable": False}
+    first = check.judge(outage, {}, runs, LONG_AGO, [after(minutes=30)])
+    assert first == GOOD
     trimmed = passes(after(days=2), 3)
-    assert check.judge(outage, first, trimmed, LONG_AGO) == first
-    assert check.judge({**outage, "login": None}, {}, [], LONG_AGO)["by_itself"] is None
+    assert check.judge(outage, first, trimmed, LONG_AGO, []) == first
+    assert check.judge({**outage, "login": None}, {}, [], LONG_AGO, [])["by_itself"] is None
 
 
 @pytest.mark.parametrize(
@@ -167,7 +203,8 @@ def test_measures(judged, failures, expected):
 @pytest.fixture
 def stack(monkeypatch, tmp_path):
     """`main` over a stack PC: `stack["log"]` is the gateway's, `stack["runs"]` the job's."""
-    state = {"log": "", "runs": [], "failures": 0, "api": 0}
+    state = {"log": "", "app": "", "db": "", "runs": [], "failures": 0, "api": 0}
+    logs = {check.GATEWAY: "log", check.APP: "app", check.DB: "db"}
     record = tmp_path / "job-runs.jsonl"
     monkeypatch.setattr(check, "RUNS", record)
     monkeypatch.setattr(check, "KEPT", tmp_path / "logs" / "gateway-recovery.json")
@@ -177,7 +214,7 @@ def stack(monkeypatch, tmp_path):
             return state["api"], ""
         if argv[0] == "exec":
             return 0, json.dumps({"jobs": {"paper": paper(state["failures"])}})
-        return 0, state["log"] if argv[0] == "logs" else "2026-12-01T00:00:00.5Z\n"
+        return 0, state[logs[argv[-1]]] if argv[0] == "logs" else "2026-12-01T00:00:00.5Z\n"
 
     monkeypatch.setattr(check, "_run", docker)
 
@@ -208,6 +245,24 @@ def test_a_recovery_still_counts_once_its_evidence_is_gone(stack, capsys):
     stack["log"] = started(after(minutes=15, seconds=20)) + logged_in(after(minutes=16))
     assert measured(stack, capsys) == (True, False)
     stack.update(runs=passes(after(days=3), 9), log="", api=1)
+    assert measured(stack, capsys) == (True, False)
+
+
+def test_a_recovery_counts_when_the_engine_restarted_before_it_was_measured(stack, capsys):
+    """Docker's daily restart stops every container: only the newest outage was asked."""
+    booted = after(hours=1, seconds=5)
+    stack["runs"] = passes(MONDAY_OPEN, 9)
+    stack["log"] = (
+        started(after(minutes=15, seconds=20))
+        + logged_in(after(minutes=16))
+        + stopped(after(minutes=50))
+        + started(booted)
+        + logged_in(after(hours=1, minutes=1))
+    )
+    stack["db"] = line(booted, "LOG:  starting PostgreSQL 16.6 on x86_64-pc-linux-musl")
+    assert measured(stack, capsys) == (False, False)  # nothing shows that it was usable
+    # The boot's own start, during a run, is not the job's: one recovery, not two.
+    stack["app"] = connected(after(minutes=30))
     assert measured(stack, capsys) == (True, False)
 
 
