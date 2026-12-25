@@ -11,6 +11,7 @@ CHECKS = Path(__file__).resolve().parents[1] / "checks"
 READERS = {
     "gateway-answers-read-from-app-log",
     "gateway-probe-and-paper-told-apart",
+    "overlapping-sessions-judged-over-ssh",
     "side-by-side-sessions-in-real-app-log",
 }
 LOGS = "docker logs --timestamps --since 100h ibkr_trader-app-1 2>&1"
@@ -88,7 +89,7 @@ def test_a_log_is_whole_when_no_line_still_there_is_missing(check, before, got, 
 
 @pytest.mark.parametrize(
     ("container", "code", "good", "bad"),
-    [("db-1", 0, 3, 0), ("db-1", 1, 0, 3), ("", 0, 0, 0)],
+    [("db-1", 0, len(READERS), 0), ("db-1", 1, 0, len(READERS)), ("", 0, 0, 0)],
 )
 def test_main_counts_the_commands(check, monkeypatch, tmp_path, capsys, container, code, good, bad):
     def docker(*args):
@@ -107,4 +108,6 @@ def test_main_counts_the_commands(check, monkeypatch, tmp_path, capsys, containe
     )
     assert printed == {"commands_read": str(good), "commands_not_read": str(bad)}
     toml = (CHECKS / "app-log-read-through-ssh-login.toml").read_text(encoding="utf-8")
-    assert set(tomllib.loads(toml)["measure"]) == set(printed)
+    bounds = tomllib.loads(toml)["measure"]
+    assert set(bounds) == set(printed)
+    assert bounds["commands_read"]["min"] == len(READERS)  # a check added later is measured too
