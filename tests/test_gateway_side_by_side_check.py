@@ -55,6 +55,84 @@ def test_measures(check, lines, expected):
     assert tuple(check.measures(log(*lines)).values()) == expected
 
 
+PROBE_FAILED = PAPER_FAILED.replace("paper", "gateway")
+REFUSED = "ERROR:ib_async.client:API connection failed: TimeoutError()"
+
+
+def timed(*lines: tuple[int, str]) -> str:
+    """The lines, each at so many milliseconds from the open."""
+    return "".join(
+        f"2026-12-28T15:00:{ms // 1000:02}.{ms % 1000:03}456789Z {text}\n" for ms, text in lines
+    )
+
+
+# Two sessions of one instant: the line that closes one does not say which, and the time it
+# gives points at the other here. What the failed job logged last does.
+@pytest.mark.parametrize(
+    ("lines", "expected", "answered"),
+    [
+        # As robo QA of #289 saw it: paper's database fails beside a good probe.
+        (
+            [
+                (0, PROBE),
+                (4, PAPER),
+                (315, COMPLETED),
+                (316, closed("319 m")),
+                (318, PAPER_FAILED),
+                (709, COMPLETED),
+                (709, closed("708 m")),
+            ],
+            (1, 0, 0),
+            [True, False],
+        ),
+        # A gateway on the wrong account fails both.
+        (
+            [
+                (0, PROBE),
+                (3, PAPER),
+                (314, COMPLETED),
+                (314, closed("314 m")),
+                (314, PAPER_FAILED),
+                (711, COMPLETED),
+                (711, closed("712 m")),
+                (716, PROBE_FAILED),
+            ],
+            (1, 0, 0),
+            [False, False],
+        ),
+        # Paper's connection hangs beside a good probe, whose closing it had been given.
+        (
+            [
+                (0, PAPER),
+                (4, PROBE),
+                (510, COMPLETED),
+                (511, closed("511 m")),
+                (15020, REFUSED),
+                (15022, PAPER_FAILED),
+            ],
+            (0, 0, 0),
+            [False, True],
+        ),
+        # Paper loses its connection long after the probe closed: that closing stays.
+        (
+            [
+                (0, PROBE),
+                (4, PAPER),
+                (300, COMPLETED),
+                (301, closed("301 m")),
+                (9000, PAPER_FAILED),
+            ],
+            (0, 0, 0),
+            [True, False],
+        ),
+    ],
+)
+def test_a_failed_job_takes_back_its_own_session_only(check, lines, expected, answered):
+    text = timed(*lines)
+    assert tuple(check.measures(text).values()) == expected
+    assert [one for _, one, _ in check.answers.judged(text)] == answered
+
+
 def test_main_prints_each_measure_the_check_bounds(check, tmp_path, capsys):
     path = tmp_path / "app.log"
     path.write_text(log(PAPER, COMPLETED, closed("2.00 ")), encoding="utf-8")

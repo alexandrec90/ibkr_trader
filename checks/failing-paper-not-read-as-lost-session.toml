@@ -1,0 +1,26 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`), for
+# what robo QA of #289 found.
+
+request = "When the gateway probe and `paper` run side by side and a job fails (`paper` on its database, or both on a gateway logged into the wrong account), `checks/gateway_side_by_side.py` takes back only the failed job's session: it reports no session as lost and none as misread (#289)."
+symptom = "In 5 of 15 such pairs it printed `closings_lost = 1`, though the app and the reading of its log were right, so one failure of `paper` beside a good probe could turn `gateway-probe-and-paper-told-apart` red."
+asked = "2026-12-25"
+on = "DESKTOP-900MT6F"
+timeout = 180
+
+# The project's own `gateway` and `paper` jobs, run by its installed code at the same instant,
+# write the log that is read. Only the gateway is a local server: the real one
+# cannot be put on a wrong account, or the real database broken, each time this is measured.
+run = [
+  '"{checkout}\.venv\Scripts\python.exe" "{checkout}\checks\gateway_pairs.py" "{work}"',
+  '"{python}" "{checkout}\checks\gateway_side_by_side.py" "{work}\pairs.log"',
+]
+
+# Pairs of sessions that were open at once: 2 with no failure, 10 with one.
+[measure.side_by_side]
+min = 12
+
+[measure.closings_lost]
+max = 0
+
+[measure.sessions_misread]
+max = 0
