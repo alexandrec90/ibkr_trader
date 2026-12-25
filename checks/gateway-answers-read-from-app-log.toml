@@ -1,0 +1,36 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`),
+# deferred by robo QA for #285: the PC that runs the stack was off the network, so its `app`
+# log, the one the promise is about, could not be read.
+
+request = "Whether an earlier gateway answered is read from `app`'s own log: a job's connection that completed, unless the job then failed (#285)."
+symptom = "A gateway that came back by itself and was stopped again by Docker's daily engine restart before the first measurement could never count, since only the newest one was asked, live."
+asked = "2026-12-24"
+# The PC whose QA was deferred to this check: devkit judges the deferral from that PC's own
+# results. The stack runs on desktop-b9fc8vp, so the first command reads it over ssh: devkit
+# then holds the check while that PC is off.
+on = "DESKTOP-900MT6F"
+# `paper` connects only in US market hours: nothing to judge until it has.
+case = "answered_sessions"
+# That PC's own checkout, whose `.env` holds the paper-trading flag.
+owner_switch = ['ssh -n -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "python C:/Users/alexa/vs-code/ibkr_trader/checks/app_start.py switch"']
+
+# `app` logs to its error stream, which `cmd` joins to the other there: joined here, ssh's own
+# message would go to the file too, and devkit could not tell that the PC is off. 100 hours
+# reach back over a long weekend.
+run = [
+  '''ssh -n -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "cmd /c 'docker logs --timestamps --since 100h ibkr_trader-app-1 2>&1'" > "{work}\app.log"''',
+  '"{python}" "{checkout}\checks\gateway_answers.py" "{work}\app.log"',
+]
+
+# Real sessions of `app` with the real gateway that closed after an exchange of data, in a job
+# that did not fail: known without the line `gateway_recovery.py` takes for a connection.
+[measure.answered_sessions]
+min = 1
+
+# Of those, the ones `gateway_recovery.py` did not read as answered.
+[measure.answered_missed]
+max = 0
+
+# Sessions it read as answered, whose job failed or that never closed.
+[measure.unanswered_counted]
+max = 0
