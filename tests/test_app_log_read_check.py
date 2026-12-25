@@ -40,11 +40,36 @@ def test_the_command_is_quoted_for_cmd_on_both_pcs(check, name):
     assert command[: command.index("2>&1")].count('"') % 2 == 1
 
 
-def test_only_the_pc_and_the_container_are_changed(check, tmp_path):
+def test_only_the_pc_and_the_container_are_changed(check, monkeypatch, tmp_path):
     command = 'ssh -n desktop-b9fc8vp "docker logs ibkr_trader-app-1 2>&1" > "{work}/app.log"'
+    monkeypatch.setattr(check, "own_address", lambda _host: "100.64.0.9")
     line = check.sent_here(command, "this-pc", "some-db-1", tmp_path)
     assert line.startswith("ssh -o StrictHostKeyChecking=no ")
+    # The name alone resolves to a link-local address first, where sshd does not listen: with
+    # a `ConnectTimeout`, Windows' ssh stops there, "Connection refused" (#292).
+    assert " -o HostName=100.64.0.9 " in line
     assert line.endswith(f'-n this-pc "docker logs some-db-1 2>&1" > "{tmp_path}/app.log"')
+
+
+@pytest.mark.parametrize(
+    ("resolved", "expected"),
+    [
+        (["172.29.128.1", "192.168.0.139", "100.85.216.78"], "100.85.216.78"),
+        (["100.128.0.1", "192.168.0.139"], "this-pc"),  # just past the tailnet's range
+        ([], "this-pc"),
+    ],
+)
+def test_this_pc_is_reached_at_its_tailnet_address(check, monkeypatch, resolved, expected):
+    monkeypatch.setattr(check.socket, "gethostbyname_ex", lambda host: (host, [], resolved))
+    assert check.own_address("this-pc") == expected
+
+
+def test_a_name_that_does_not_resolve_is_left_to_ssh(check, monkeypatch):
+    def fails(_host):
+        raise OSError("no such host")
+
+    monkeypatch.setattr(check.socket, "gethostbyname_ex", fails)
+    assert check.own_address("this-pc") == "this-pc"
 
 
 @pytest.mark.parametrize(

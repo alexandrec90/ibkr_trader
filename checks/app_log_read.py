@@ -14,6 +14,7 @@ Stdlib only.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import socket
 import subprocess
@@ -24,8 +25,25 @@ from pathlib import Path
 
 STACK_PC = "desktop-b9fc8vp"
 APP = "ibkr_trader-app-1"
-# This PC may never have logged in to itself: its key is kept in the work folder.
-FIRST_LOGIN = 'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile="{known}" '
+# This PC may never have logged in to itself: its key is kept in the work folder. Its own
+# `~/.ssh/config` gives every PC of the fleet a `HostName` address but itself, so this does.
+FIRST_LOGIN = (
+    'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile="{known}" -o HostName={address} '
+)
+# Tailscale's IPv4 range: sshd listens on that address alone.
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def own_address(host: str) -> str:
+    """This PC's tailnet address, or `host` itself when it has none.
+
+    Its name resolves to a link-local address first, which refuses ssh. The checks set a
+    `ConnectTimeout`, and with one Windows' ssh does not go on to the next address."""
+    try:
+        found = socket.gethostbyname_ex(host)[2]
+    except OSError:
+        return host
+    return next((one for one in found if ipaddress.ip_address(one) in TAILNET), host)
 
 
 def commands(checks: Path) -> dict[str, str]:
@@ -40,7 +58,7 @@ def commands(checks: Path) -> dict[str, str]:
 
 def sent_here(command: str, host: str, container: str, work: Path) -> str:
     """`command` for this PC and `container`, its log written in `work`."""
-    login = FIRST_LOGIN.format(known=(work / "known_hosts").as_posix())
+    login = FIRST_LOGIN.format(known=(work / "known_hosts").as_posix(), address=own_address(host))
     here = command.replace(STACK_PC, host).replace(APP, container).replace("{work}", str(work))
     return login + here.removeprefix("ssh ")
 
@@ -90,7 +108,6 @@ def main(argv: list[str]) -> int:
     container = next((name for name in names if direct(name, window)), "")
     good = []
     if container:
-        # At once: a login by this PC's name can take many seconds.
         with ThreadPoolExecutor() as pool:
             one = {
                 name: pool.submit(reads, command, container, Path(argv[0]) / name)
