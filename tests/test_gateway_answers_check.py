@@ -37,7 +37,7 @@ def test_a_session_that_closed_after_data_is_answered_and_a_failed_one_is_not(ch
         (CONNECTING, COMPLETED, CLOSED),
         (CONNECTING, COMPLETED, CLOSED, FAILED),
     )
-    assert [answered for *_, answered in check.sessions(text)] == [False, True, False]
+    assert [answered for _, answered, _ in check.judged(text)] == [False, True, False]
     assert check.measures(text) == {
         "answered_sessions": 1,
         "answered_missed": 0,
@@ -63,6 +63,39 @@ def test_a_session_still_open_is_not_judged(check):
         "unanswered_counted": 0,
     }
     assert check.sessions("") == []
+
+
+PROBING = CONNECTING.replace("clientId 1.", "clientId 99.")
+PROBE_FAILED = FAILED.replace("paper", "gateway")
+
+
+def closed(duration: str) -> str:
+    return CLOSED.replace("15.2 s", duration)
+
+
+@pytest.mark.parametrize(
+    ("lines", "answered"),
+    [
+        # As robo QA of #287 saw it with the real jobs: the probe inside paper's session.
+        ((CONNECTING, COMPLETED, PROBING, COMPLETED, closed("2.00 s"), closed("5.00 s")), 2),
+        # Both at once, as a fresh `serve` starts them.
+        ((CONNECTING, PROBING, COMPLETED, COMPLETED, closed("3.00 s"), closed("5.00 s")), 2),
+        # One of the two fails: only its own session is taken back.
+        ((CONNECTING, COMPLETED, PROBING, PROBE_FAILED, closed("4.00 s")), 1),
+        ((CONNECTING, PROBING, FAILED, COMPLETED, closed("3.00 s")), 1),
+        ((CONNECTING, PROBING, COMPLETED, FAILED, closed("3.00 s")), 1),
+        ((CONNECTING, PROBING, FAILED, PROBE_FAILED), 0),
+        # Paper is still at work: only the probe is judged.
+        ((CONNECTING, COMPLETED, PROBING, COMPLETED, closed("2.00 s")), 1),
+        ((CONNECTING, COMPLETED, PROBING, COMPLETED, closed("950 ms")), 1),
+    ],
+)
+def test_two_jobs_with_a_session_open_at_once_are_told_apart(check, lines, answered):
+    assert check.measures(log(lines)) == {
+        "answered_sessions": answered,
+        "answered_missed": 0,
+        "unanswered_counted": 0,
+    }
 
 
 def test_main_prints_each_measure_the_check_bounds(check, tmp_path, capsys):

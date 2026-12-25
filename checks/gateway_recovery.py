@@ -27,6 +27,7 @@ Stdlib only: it runs on the machine's Python, sent over stdin, so it has no `__f
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime, time, timedelta
@@ -63,7 +64,11 @@ BOOTED = "starting PostgreSQL"
 # job that needed it failed all the same (one logged into the wrong account, say).
 CONNECTING = "Connecting to ib-gateway"
 CONNECTED = "Synchronization complete"
-JOB_FAILED = ("scheduled job 'paper' failed", "scheduled job 'gateway' failed")
+JOB_FAILED = re.compile(r"scheduled job '(paper|gateway)' failed")
+# Which of the two opened it: `gateway` has a client ID of its own (GATEWAY_CHECK_CLIENT_ID).
+GATEWAY_CLIENT = "with clientId 99."
+# A connection takes at most a minute: each of its steps times out after 15 s.
+CONNECT_LIMIT = timedelta(minutes=2)
 
 Run = tuple[datetime, datetime]
 Event = tuple[datetime, str]
@@ -96,20 +101,52 @@ def boots(log: str) -> set[datetime]:
     return {when for when, line in _stamped(log) if BOOTED in line}
 
 
+def job_connecting(line: str) -> str:
+    """The job that opened the session of this CONNECTING line."""
+    return "gateway" if GATEWAY_CLIENT in line else "paper"
+
+
+def _waiting(current: dict[str, dict], when: datetime) -> dict | None:
+    """The session that has waited longest at `when` for its connection to complete."""
+    waiting = [
+        one
+        for one in current.values()
+        if one["connected"] is None and one["start"] <= when <= one["start"] + CONNECT_LIMIT
+    ]
+    return min(waiting, key=lambda one: one["start"], default=None)
+
+
+def app_sessions(log: str) -> list[dict]:
+    """Each session a job of `app` opened with the gateway, in order: its `start`, and when it
+    had a usable connection (`connected`), None when it had none or its job then failed.
+
+    The two jobs run side by side, so both can have one open. A completed connection does not
+    say whose it is: it goes to the session waiting longest. If that one's job fails, it was
+    the other's where the other still waits.
+    """
+    opened: list[dict] = []
+    current: dict[str, dict] = {}
+    for when, line in _stamped(log):
+        failed = JOB_FAILED.search(line)
+        if CONNECTING in line:
+            opened.append({"start": when, "connected": None})
+            current[job_connecting(line)] = opened[-1]
+        elif CONNECTED in line:
+            one = _waiting(current, when)
+            if one:
+                one["connected"] = when
+        elif failed and failed[1] in current:
+            one = current.pop(failed[1])
+            connected, one["connected"] = one["connected"], None
+            other = _waiting(current, connected) if connected else None
+            if other:
+                other["connected"] = connected
+    return opened
+
+
 def connections(log: str) -> list[datetime]:
     """When a job of `app` had a usable connection to the gateway, in `app`'s log."""
-    found: list[datetime] = []
-    in_session = False
-    for when, line in _stamped(log):
-        if CONNECTING in line:
-            in_session = False
-        elif CONNECTED in line:
-            found.append(when)
-            in_session = True
-        elif in_session and any(mark in line for mark in JOB_FAILED):
-            found.pop()
-            in_session = False
-    return found
+    return [one["connected"] for one in app_sessions(log) if one["connected"]]
 
 
 def outages(events: set[Event]) -> list[dict]:
