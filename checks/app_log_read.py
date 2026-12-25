@@ -1,6 +1,6 @@
 """Acceptance check for #291: the checks' ssh command brings a container's log back whole.
 
-Three checks read `app`'s log on the PC that runs the stack. Each one's command is taken from
+Four checks read `app`'s log on the PC that runs the stack. Each one's command is taken from
 its file as committed and run through the shell, as devkit does. Only the PC, which becomes
 this one, and the container, which becomes one that runs here, are changed. Prints
 `name = value` lines:
