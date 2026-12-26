@@ -38,9 +38,7 @@ def gateway(*lines: tuple[str, str]) -> str:
         "login": "2026-12-28 09:00:00:000 IBC: Login has completed",
         "stop": ".> Received SIGINT or SIGTERM. Shutting down IB Gateway.",
     }
-    return "".join(
-        f"2026-12-28T{f'{at}:00'[:8]}.123456789Z {marks[mark]}\n" for at, mark in lines
-    )
+    return "".join(f"2026-12-28T{f'{at}:00'[:8]}.123456789Z {marks[mark]}\n" for at, mark in lines)
 
 
 # Back from an outage before the first session of `log`, and stopped again at the day's end.
