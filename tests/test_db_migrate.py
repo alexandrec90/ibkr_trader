@@ -37,15 +37,72 @@ def test_a_root_without_migrations_is_refused_by_name(tmp_path):
         migrate.alembic_config(tmp_path)
 
 
-def test_upgrade_head_upgrades_the_chain_to_head(monkeypatch):
-    seen = {}
+def test_upgrade_head_updates_the_extension_then_upgrades_the_chain_to_head(monkeypatch):
+    seen = []
 
     def fake_upgrade(config, revision):
-        seen["location"] = config.get_main_option("script_location")
-        seen["revision"] = revision
+        seen.append((config.get_main_option("script_location"), revision))
 
     monkeypatch.setattr(migrate.command, "upgrade", fake_upgrade)
+    monkeypatch.setattr(migrate, "update_timescaledb", seen.append)
 
     migrate.upgrade_head()
 
-    assert seen == {"location": str(REPO_ROOT / "migrations"), "revision": "head"}
+    assert seen == [
+        migrate.get_settings().database_url,
+        (str(REPO_ROOT / "migrations"), "head"),
+    ]
+
+
+class FakeServer:
+    """Stands in for `psycopg.connect`, recording the statements each connection ran."""
+
+    def __init__(self, behind):
+        self.behind = behind
+        self.sessions = []
+
+    def connect(self, dsn, autocommit=False):
+        self.sessions.append((dsn, autocommit, []))
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+    def execute(self, statement):
+        self.sessions[-1][2].append(statement)
+        return self
+
+    def fetchone(self):
+        return self.behind
+
+
+def test_an_extension_behind_its_image_is_updated_in_a_session_of_its_own(monkeypatch):
+    """TimescaleDB refuses the update once the session has loaded the old library, so the
+    `ALTER` must be the first statement on its connection."""
+    server = FakeServer(("2.17.2", "2.32.3"))
+    monkeypatch.setattr(migrate.psycopg, "connect", server.connect)
+
+    assert migrate.update_timescaledb("postgresql+psycopg://u:p@db:5432/x") is True
+
+    check, update = server.sessions
+    assert "pg_available_extensions" in check[2][0]
+    assert update == ("postgresql://u:p@db:5432/x", True, ["ALTER EXTENSION timescaledb UPDATE"])
+
+
+def test_an_extension_that_is_current_or_absent_is_left_alone(monkeypatch):
+    server = FakeServer(None)
+    monkeypatch.setattr(migrate.psycopg, "connect", server.connect)
+
+    assert migrate.update_timescaledb("postgresql+psycopg://u:p@db:5432/x") is False
+    assert len(server.sessions) == 1
+
+
+def test_a_database_that_is_not_postgres_is_never_connected_to(monkeypatch):
+    server = FakeServer(("2.17.2", "2.32.3"))
+    monkeypatch.setattr(migrate.psycopg, "connect", server.connect)
+
+    assert migrate.update_timescaledb("sqlite://") is False
+    assert server.sessions == []
