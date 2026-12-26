@@ -78,8 +78,14 @@ def _load_db_upgrade() -> ModuleType:
 db_upgrade = _load_db_upgrade()
 
 
-def _server_url() -> tuple[URL, str]:
-    """`(the dev database's URL, where it came from)`, failing when nothing answers there."""
+@pytest.fixture(scope="module")
+def server() -> tuple[URL, str]:
+    """`(the dev database's URL, where it came from)`, failing when nothing answers there.
+
+    Module-scoped because `conftest.py` scrubs `DATABASE_URL` around each test: resolved
+    inside one, it is the 5433 default, which CI has nothing on and a dev PC has its real
+    `db` container on. So `_scratch_database` is handed this and never resolves its own.
+    """
     raw, where = db_upgrade.database_source()
     if not db_upgrade.reachable(raw):
         host, port = db_upgrade.address(raw)
@@ -91,18 +97,18 @@ def _server_url() -> tuple[URL, str]:
 
 
 @pytest.fixture(scope="module")
-def scratch_url() -> Iterator[URL]:
+def scratch_url(server: tuple[URL, str]) -> Iterator[URL]:
     """The database the module's tests share, migrated by `migrated`."""
-    with _scratch_database() as url:
+    with _scratch_database(server) as url:
         yield url
 
 
 @contextmanager
-def _scratch_database() -> Iterator[URL]:
-    """A database of its own on the dev server, empty, dropped when the caller is done."""
-    server, where = _server_url()
+def _scratch_database(server: tuple[URL, str]) -> Iterator[URL]:
+    """A database of its own on `server`, empty, dropped when the caller is done."""
+    address, where = server
     name = f"{SCRATCH_PREFIX}{uuid4().hex[:12]}"
-    admin = sa.create_engine(server, isolation_level="AUTOCOMMIT")
+    admin = sa.create_engine(address, isolation_level="AUTOCOMMIT")
     try:
         with admin.connect() as connection:
             connection.execute(sa.text(f'CREATE DATABASE "{name}"'))
@@ -110,7 +116,7 @@ def _scratch_database() -> Iterator[URL]:
         admin.dispose()
         pytest.fail(f"the server at DATABASE_URL from {where} refused CREATE DATABASE: {exc}")
     try:
-        yield server.set(database=name)
+        yield address.set(database=name)
     finally:
         with admin.connect() as connection:
             connection.execute(sa.text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
@@ -170,11 +176,11 @@ def test_price_bars_is_a_hypertable_on_the_timescaledb_image(migrated):
         assert list(found) == ["price_bars"]
 
 
-def test_an_extension_older_than_the_image_is_updated():
+def test_an_extension_older_than_the_image_is_updated(server):
     """What a `db` image bump leaves in the deployed volume: the extension at the version
     before the image's own. Only a real server refuses an update from a session that has
     already loaded the old library, so only here can the two connections be shown to work."""
-    with _scratch_database() as url:
+    with _scratch_database(server) as url:
         engine = sa.create_engine(url, poolclass=sa.NullPool, isolation_level="AUTOCOMMIT")
         with engine.connect() as connection:
             # The image's init script installs its own version in template1.
