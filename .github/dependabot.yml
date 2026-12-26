@@ -53,6 +53,59 @@ updates:
           - "minor"
           - "patch"
 
+  # The images docker-compose.yml runs. A service's major is a session of its own, since it
+  # carries that service's data across. A TimescaleDB bump also has to move the PR Gate's
+  # `E2E` service image, which Dependabot cannot see: tests/test_runtime_pins.py goes red.
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    assignees:
+      - "alexandrec90"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+    groups:
+      docker-compose-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+
+  # The Dockerfile's base images.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    assignees:
+      - "alexandrec90"
+    # A runtime moves with .python-version and the workflows in one change, which devkit's
+    # fix pass sends a session to make. 3.14 -> 3.15 reads as a semver minor, so both.
+    ignore:
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+    groups:
+      docker-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+
   # GitHub Actions used by workflows (no-op until a workflow lands under .github/workflows/).
   - package-ecosystem: "github-actions"
     directory: "/"
