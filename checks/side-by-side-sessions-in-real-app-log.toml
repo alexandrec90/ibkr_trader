@@ -1,7 +1,7 @@
 # An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`),
 # deferred by robo QA for #289 and #290: the PC that runs the stack was off the network, so
-# `app`'s log could not be read. It measures what `gateway-probe-and-paper-told-apart.toml`
-# does, which judges #287 and #288: a deferral needs a check of its own.
+# `app`'s log could not be read. `gateway-probe-and-paper-told-apart.toml`, which judges #287
+# and #288, passes on any two sessions open at once: this one needs a job to have failed.
 
 request = "In `app`'s own log, sessions of the gateway probe and of `paper` that were open at once are each given their own job's outcome, whether or not a job failed: none is reported as lost or misread (#289, #290)."
 symptom = "When one of the two jobs failed beside the other, its closing line could be given to the other job, and `checks/gateway_side_by_side.py` printed `closings_lost = 1` though nothing was wrong."
@@ -10,10 +10,12 @@ asked = "2026-12-25"
 # results. The stack runs on desktop-b9fc8vp, so the first command reads it over ssh: devkit
 # then holds the check while that PC is off.
 on = "DESKTOP-900MT6F"
-# `paper` connects only in US market hours, each time at the same instant as the probe.
+# `paper` connects only in US market hours, each time at the same instant as the probe, and
+# one of the two has to fail then.
 case = "side_by_side"
-# That PC's own checkout, whose `.env` holds the paper-trading flag.
-owner_switch = ['ssh -n -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "python C:/Users/alexa/vs-code/ibkr_trader/checks/app_start.py switch"']
+# Each job has its own setting in that PC's `.env`: `PAPER_TRADING_ENABLED` and
+# `GATEWAY_WATCH_ENABLED`. With either off, no two sessions can be open at once.
+owner_switch = ['ssh -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "python -" < "{checkout}\checks\gateway_jobs_switch.py"']
 
 # The streams are joined on that PC: joined here, ssh's own message would go to the file too,
 # and devkit could not tell that the PC is off. 100 hours reach back over a long weekend.
@@ -21,10 +23,12 @@ owner_switch = ['ssh -n -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "p
 # single ones off.
 run = [
   '''ssh -n -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "cmd /c ""docker logs --timestamps --since 100h ibkr_trader-app-1 2>&1""" > "{work}\app.log"''',
-  '"{python}" "{checkout}\checks\gateway_side_by_side.py" "{work}\app.log"',
+  '"{python}" "{checkout}\checks\gateway_side_by_side.py" "{work}\app.log" failed',
 ]
 
-# Pairs of real sessions of `app` that were open at once, by their closing lines alone.
+# Pairs of real sessions of `app` that were open at once, by their closing lines alone, and in
+# which a job failed as its session closed: the symptom needs one. A pair with no failure read
+# right before the fix too, so it does not count. The two bounds below hold for every pair.
 [measure.side_by_side]
 min = 1
 

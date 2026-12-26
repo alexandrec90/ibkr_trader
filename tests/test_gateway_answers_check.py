@@ -31,6 +31,20 @@ def log(*sessions: tuple[str, ...]) -> str:
     )
 
 
+def gateway(*lines: tuple[str, str]) -> str:
+    """The gateway's log on that day, each line at so many hours and minutes."""
+    marks = {
+        "start": ".> Starting IBC/IB gateway",
+        "login": "2026-12-28 09:00:00:000 IBC: Login has completed",
+        "stop": ".> Received SIGINT or SIGTERM. Shutting down IB Gateway.",
+    }
+    return "".join(f"2026-12-28T{at}:00.123456789Z {marks[mark]}\n" for at, mark in lines)
+
+
+# Back from an outage before the first session of `log`, and stopped again at the day's end.
+STOPPED_SINCE = gateway(("14:00", "start"), ("14:01", "login"), ("20:00", "stop"))
+
+
 def test_a_session_that_closed_after_data_is_answered_and_a_failed_one_is_not(check):
     text = log(
         (CONNECTING, FAILED),
@@ -38,30 +52,69 @@ def test_a_session_that_closed_after_data_is_answered_and_a_failed_one_is_not(ch
         (CONNECTING, COMPLETED, CLOSED, FAILED),
     )
     assert [answered for _, answered, _ in check.judged(text)] == [False, True, False]
-    assert check.measures(text) == {
-        "answered_sessions": 1,
-        "answered_missed": 0,
-        "unanswered_counted": 0,
-    }
+    assert check.measures(text, STOPPED_SINCE) == counts(1)
+
+
+def counts(answered: int, **wrong: int) -> dict[str, int]:
+    none = dict.fromkeys(
+        ("answered_missed", "unanswered_counted", "earlier_missed", "earlier_miscounted"), 0
+    )
+    return {"answered_sessions": answered, **none, **wrong}
 
 
 def test_a_connection_line_worded_another_way_is_missed(check):
+    """The gateway that answered is then judged as one that did not: the owner's symptom."""
     text = log((CONNECTING, "INFO:ib_async.ib:Synchronized", CLOSED))
-    assert check.measures(text)["answered_missed"] == 1
+    assert check.measures(text, STOPPED_SINCE) == counts(1, answered_missed=1, earlier_missed=1)
+
+
+def test_a_recovery_that_forgets_an_earlier_gateway_is_reported(check, monkeypatch):
+    """As before #285: only the newest gateway was asked, and only live."""
+    monkeypatch.setattr(check.recovery, "answered", lambda *_args: False)
+    text = log((CONNECTING, COMPLETED, CLOSED))
+    assert check.measures(text, STOPPED_SINCE) == counts(1, earlier_missed=1)
 
 
 def test_a_connection_read_in_a_session_that_never_closed_is_reported(check):
     text = log((CONNECTING, COMPLETED), (CONNECTING, COMPLETED, CLOSED))
-    assert check.measures(text)["unanswered_counted"] == 1
+    assert check.measures(text, STOPPED_SINCE)["unanswered_counted"] == 1
+    # Alone on its gateway, it makes that one's outage read as answered too.
+    first_only = gateway(
+        ("14:00", "start"),
+        ("14:01", "login"),
+        ("15:10", "stop"),
+        ("15:11", "start"),
+        ("15:12", "login"),
+        ("20:00", "stop"),
+    )
+    assert check.measures(text, first_only) == counts(1, unanswered_counted=1, earlier_miscounted=1)
+
+
+@pytest.mark.parametrize(
+    "gateway_log",
+    [
+        "",
+        # The newest gateway, still up: it can be asked live.
+        gateway(("14:00", "start"), ("14:01", "login")),
+        # Stopped before the session, and up again only after it.
+        gateway(
+            ("14:00", "start"),
+            ("14:01", "login"),
+            ("14:30", "stop"),
+            ("16:00", "start"),
+            ("16:01", "login"),
+            ("20:00", "stop"),
+        ),
+    ],
+)
+def test_the_check_waits_for_a_gateway_that_answered_and_was_stopped_again(check, gateway_log):
+    text = log((CONNECTING, COMPLETED, CLOSED))
+    assert check.measures(text, gateway_log) == counts(0)
 
 
 def test_a_session_still_open_is_not_judged(check):
     text = log((CONNECTING, COMPLETED, CLOSED), (CONNECTING, COMPLETED))
-    assert check.measures(text) == {
-        "answered_sessions": 1,
-        "answered_missed": 0,
-        "unanswered_counted": 0,
-    }
+    assert check.measures(text, STOPPED_SINCE) == counts(1)
     assert check.sessions("") == []
 
 
@@ -91,21 +144,24 @@ def closed(duration: str) -> str:
     ],
 )
 def test_two_jobs_with_a_session_open_at_once_are_told_apart(check, lines, answered):
-    assert check.measures(log(lines)) == {
-        "answered_sessions": answered,
-        "answered_missed": 0,
-        "unanswered_counted": 0,
-    }
+    text = log(lines)
+    assert sum(good for _, good, _ in check.judged(text)) == answered
+    found = check.measures(text, STOPPED_SINCE)
+    assert (found["answered_missed"], found["unanswered_counted"]) == (0, 0)
+    assert found["answered_sessions"] == answered
 
 
 def test_main_prints_each_measure_the_check_bounds(check, tmp_path, capsys):
     path = tmp_path / "app.log"
     path.write_text(log((CONNECTING, COMPLETED, CLOSED)), encoding="utf-8")
-    assert check.main([str(path)]) == 0
+    gateway_path = tmp_path / "gateway.log"
+    gateway_path.write_text(STOPPED_SINCE, encoding="utf-8")
+    assert check.main([str(path), str(gateway_path)]) == 0
     printed = {line.split(" = ")[0] for line in capsys.readouterr().out.splitlines()}
     toml = (CHECKS / "gateway-answers-read-from-app-log.toml").read_text(encoding="utf-8")
     declared = tomllib.loads(toml)
     assert set(declared["measure"]) <= printed
     # devkit holds the check while that PC is off only if ssh's own message reaches it.
-    assert declared["run"][0].startswith("ssh ")
-    assert "2>&1" not in declared["run"][0].rsplit('"', 3)[-3]
+    for command in declared["run"][:2]:
+        assert command.startswith("ssh ")
+        assert "2>&1" not in command.rsplit('"', 3)[-3]

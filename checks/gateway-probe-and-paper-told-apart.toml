@@ -11,8 +11,9 @@ asked = "2026-12-24"
 on = "DESKTOP-900MT6F"
 # `paper` connects only in US market hours, each time at the same instant as the probe.
 case = "side_by_side"
-# That PC's own checkout, whose `.env` holds the paper-trading flag.
-owner_switch = ['ssh -n -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "python C:/Users/alexa/vs-code/ibkr_trader/checks/app_start.py switch"']
+# Each job has its own setting in that PC's `.env`: `PAPER_TRADING_ENABLED` and
+# `GATEWAY_WATCH_ENABLED`. With either off, no two sessions can be open at once.
+owner_switch = ['ssh -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "python -" < "{checkout}\checks\gateway_jobs_switch.py"']
 
 # `app` logs to its error stream, which `cmd` joins to the other there: joined here, ssh's own
 # message would go to the file too, and devkit could not tell that the PC is off. 100 hours
