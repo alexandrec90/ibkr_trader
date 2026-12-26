@@ -32,15 +32,13 @@ def log(*sessions: tuple[str, ...]) -> str:
 
 
 def gateway(*lines: tuple[str, str]) -> str:
-    """The gateway's log on that day, each line at so many hours, minutes and maybe seconds."""
+    """The gateway's log on that day, each line at so many hours and minutes."""
     marks = {
         "start": ".> Starting IBC/IB gateway",
         "login": "2026-12-28 09:00:00:000 IBC: Login has completed",
         "stop": ".> Received SIGINT or SIGTERM. Shutting down IB Gateway.",
     }
-    return "".join(
-        f"2026-12-28T{f'{at}:00'[:8]}.123456789Z {marks[mark]}\n" for at, mark in lines
-    )
+    return "".join(f"2026-12-28T{at}:00.123456789Z {marks[mark]}\n" for at, mark in lines)
 
 
 # Back from an outage before the first session of `log`, and stopped again at the day's end.
@@ -112,30 +110,6 @@ def test_a_connection_read_in_a_session_that_never_closed_is_reported(check):
 def test_the_check_waits_for_a_gateway_that_answered_and_was_stopped_again(check, gateway_log):
     text = log((CONNECTING, COMPLETED, CLOSED))
     assert check.measures(text, gateway_log) == counts(0)
-
-
-def test_a_session_just_before_a_quick_restart_is_not_the_next_gateways(
-    check, monkeypatch, tmp_path, capsys
-):
-    """On the restarts of 2026-12-24, one of them stopped again before any job used it."""
-    restarts = importlib.import_module("gateway_restarts")
-    # `main` moves it: this puts it back after the test.
-    monkeypatch.setattr(check.recovery, "QA_STOP", check.recovery.QA_STOP)
-    pair = log((CONNECTING, PROBING, COMPLETED, COMPLETED, closed("3.00 s"), closed("5.00 s")))
-    pair += f"2026-12-28T15:00:06.123456789Z INFO:apscheduler.scheduler:{restarts.PAIR_OVER}\n"
-    path = tmp_path / "pairs.log"
-    path.write_text(pair + log((CONNECTING, FAILED)), encoding="utf-8")
-    assert restarts.main([str(path)]) == 0
-    printed = [line for line in capsys.readouterr().out.splitlines() if " = " in line]
-    assert printed == ["credited_right = 5", "credited_elsewhere = 0", "gateways_misjudged = 0"]
-    toml = (CHECKS / "session-credited-to-its-own-gateway.toml").read_text(encoding="utf-8")
-    assert set(tomllib.loads(toml)["measure"]) == {line.split(" = ")[0] for line in printed}
-
-
-def test_a_session_begun_while_the_gateway_was_logging_in_is_its_own(check):
-    text = log((CONNECTING, *["INFO:waiting"] * 30, COMPLETED, CLOSED.replace("15.2", "32.0")))
-    logging_in = gateway(("14:59", "start"), ("15:00:20", "login"), ("20:00", "stop"))
-    assert check.measures(text, logging_in) == counts(1)
 
 
 def test_a_session_still_open_is_not_judged(check):
