@@ -15,6 +15,21 @@ fail_fast: true
 # .pre-commit-config.yaml but pre-commit is not installed" if it finds none. That is
 # why pre-commit is in the dev group — `uv sync` is the whole setup step.
 repos:
+  # --- the formatter -----------------------------------------------------------
+  # Here for `scripts/tidy-main.py`, which formats what a merge left on main with
+  # whatever fixers this file lists: without one, an unformatted merge stays red at the
+  # gate's `Ruff format` step. Same ruff (uv.lock's) and same directories as that step;
+  # not `scripts/`, where a rewrite of a vendored file would read as devkit drift.
+  - repo: local
+    hooks:
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --no-sync ruff format
+        language: system
+        types_or: [python, pyi]
+        files: ^(src|tests)/
+        require_serial: true
+
   # --- devkit's published hooks ------------------------------------------------
   # Cheap by design (a TOML parse, an import scan, a byte-compare), so these honour
   # the "nothing slow" rule above despite not being local.
