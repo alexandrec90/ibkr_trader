@@ -131,6 +131,27 @@ def test_a_failed_job_takes_back_its_own_session_only(check, lines, expected, an
     text = timed(*lines)
     assert tuple(check.measures(text).values()) == expected
     assert [one for _, one, _ in check.answers.judged(text)] == answered
+    # Every pair here is one with a failure.
+    assert check.measures(text, failed_only=True) == check.measures(text)
+
+
+def test_a_pair_in_which_no_job_failed_is_not_the_failed_case(check, tmp_path, capsys):
+    """Such a pair read the same before a failed job got its own closing line (#290)."""
+    good = [(0, PROBE), (4, PAPER), (315, COMPLETED), (316, closed("312 m"))]
+    good += [(709, COMPLETED), (709, closed("708 m"))]
+    later = [(9000, PAPER), (9001, PAPER_FAILED)]
+    text = timed(*good, *later)
+    assert check.measures(text)["side_by_side"] == 1
+    path = tmp_path / "app.log"
+    path.write_text(text, encoding="utf-8")
+    assert check.main([str(path), "failed"]) == 0
+    assert "side_by_side = 0" in capsys.readouterr().out.splitlines()
+
+
+def test_the_check_of_a_failing_job_waits_for_one():
+    name = "side-by-side-sessions-in-real-app-log.toml"
+    declared = tomllib.loads((CHECKS / name).read_text(encoding="utf-8"))
+    assert declared["run"][-1].endswith(' "{work}\\app.log" failed')
 
 
 def test_main_prints_each_measure_the_check_bounds(check, tmp_path, capsys):

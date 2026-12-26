@@ -1,8 +1,8 @@
 # An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`),
 # deferred by robo QA for #291 and #292: the PC that runs the stack was off the network, so
 # `app`'s own log could not be read. A deferral needs a check of its own. This one sends the
-# same command and measures the same as `side-by-side-sessions-in-real-app-log.toml`, which
-# judges #289 and #290.
+# same command as `side-by-side-sessions-in-real-app-log.toml`, which judges #289 and #290 and
+# waits for a pair in which a job failed: here any pair will do.
 
 request = "Once desktop-b9fc8vp answers, `app`'s own log there is read over ssh, as committed. The check waits until two real sessions with the gateway were open at once, then none in that log is reported as lost or misread (#291, #292)."
 symptom = "The command wrapped `docker logs` in single quotes, which that PC's ssh login does not take off, so no log could be read there: the check would have failed as soon as the PC answered, instead of waiting for two sessions open at once."
@@ -13,8 +13,9 @@ asked = "2026-12-25"
 on = "DESKTOP-900MT6F"
 # `paper` connects only in US market hours, each time at the same instant as the probe.
 case = "side_by_side"
-# That PC's own checkout, whose `.env` holds the paper-trading flag.
-owner_switch = ['ssh -n -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "python C:/Users/alexa/vs-code/ibkr_trader/checks/app_start.py switch"']
+# Each job has its own setting in that PC's `.env`: `PAPER_TRADING_ENABLED` and
+# `GATEWAY_WATCH_ENABLED`. With either off, no two sessions can be open at once.
+owner_switch = ['ssh -o BatchMode=yes -o ConnectTimeout=20 desktop-b9fc8vp "python -" < "{checkout}\checks\gateway_jobs_switch.py"']
 
 # A command that cannot read the log exits non-zero, which fails the check at once.
 run = [

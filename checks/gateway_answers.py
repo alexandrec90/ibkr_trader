@@ -3,17 +3,24 @@ gateway answered it.
 
 It takes a line of `ib_async`'s for a completed connection. This holds that reading against
 one that does not use the line: a session with the gateway that closed after an exchange of
-data, in a job that did not fail. Prints `name = value` lines:
+data, in a job that did not fail. An earlier gateway is one that came back from an outage and
+was stopped again since, by its own log: it cannot be asked live any more. Prints
+`name = value` lines:
 
-- `answered_sessions`: those sessions, in the log.
-- `answered_missed`: how many of them `gateway_recovery.app_sessions` did not read.
+- `answered_sessions`: those sessions, on an earlier gateway.
+- `answered_missed`: how many of them, on any gateway, `gateway_recovery.app_sessions` did
+  not read.
 - `unanswered_counted`: how many it read in a session that failed or never closed.
+- `earlier_missed`: earlier gateways with such a session whose outage `gateway_recovery.py`,
+  measuring for the first time now, does not judge answered.
+- `earlier_miscounted`: earlier gateways without one whose outage it judges answered.
 
 The `gateway` and `paper` jobs run side by side, so two sessions can be open at once. A line
 that closes one does not name it, but says how long it lasted, so when it began. Two that began
 at the same instant are closer than that tells, so a job that fails settles which was its own.
 
-Its argument is the log, as `docker logs --timestamps` gives it. Stdlib only.
+Its arguments are `app`'s log and the gateway's, as `docker logs --timestamps` gives them.
+Stdlib only.
 """
 
 from __future__ import annotations
@@ -95,20 +102,51 @@ def judged(log: str) -> list[tuple[datetime, bool, bool]]:
     ]
 
 
-def measures(log: str) -> dict[str, int]:
+def earlier_gateways(log: str, gateway_log: str) -> list[dict]:
+    """Each gateway that logged in after an outage and was stopped again since: its `login`,
+    when it was stopped (`until`), how many sessions it answered (`sessions`), and whether
+    `gateway_recovery.py` judges its outage answered (`seen`) when nothing was kept from an
+    earlier measurement, which is what it knows at its first."""
+    answered = [start for start, good, _ in judged(log) if good]
+    connected = recovery.connections(log)
+    return [
+        {
+            "login": outage["login"],
+            "until": outage["until"],
+            # A job may have begun to connect just before the login it then met.
+            "sessions": sum(
+                outage["login"] - recovery.CONNECT_LIMIT <= start < outage["until"]
+                for start in answered
+            ),
+            "seen": recovery.judge(outage, {}, [], set(), connected)["usable"],
+        }
+        for outage in recovery.outages(recovery.log_events(gateway_log))
+        if outage["login"] and outage["until"]
+    ]
+
+
+def measures(log: str, gateway_log: str) -> dict[str, int]:
     pairs = [(answered, seen) for _, answered, seen in judged(log)]
+    earlier = earlier_gateways(log, gateway_log)
     return {
-        "answered_sessions": sum(answered for answered, _ in pairs),
+        "answered_sessions": sum(one["sessions"] for one in earlier),
         "answered_missed": sum(answered and not seen for answered, seen in pairs),
         "unanswered_counted": sum(seen and not answered for answered, seen in pairs),
+        "earlier_missed": sum(one["sessions"] > 0 and not one["seen"] for one in earlier),
+        "earlier_miscounted": sum(one["seen"] and not one["sessions"] for one in earlier),
     }
 
 
 def main(argv: list[str]) -> int:
-    log = Path(argv[0]).read_text(encoding="utf-8", errors="replace")
+    log, gateway_log = (Path(arg).read_text(encoding="utf-8", errors="replace") for arg in argv)
     for start, answered, seen in judged(log):
         print(f"session {start}: answered {answered}, read as answered {seen}")
-    for name, value in measures(log).items():
+    for one in earlier_gateways(log, gateway_log):
+        print(
+            f"gateway from {one['login']} to {one['until']}: answered {one['sessions']} "
+            f"sessions, judged answered {one['seen']}"
+        )
+    for name, value in measures(log, gateway_log).items():
         print(f"{name} = {value}")
     return 0
 
