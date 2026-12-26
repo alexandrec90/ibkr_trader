@@ -113,9 +113,12 @@ def earlier_gateways(log: str, gateway_log: str) -> list[dict]:
         {
             "login": outage["login"],
             "until": outage["until"],
-            # A job may have begun to connect just before the login it then met.
+            # A job may have begun to connect just before the login it then met, but not before
+            # the stop: until then the gateway before this one answered.
             "sessions": sum(
-                outage["login"] - recovery.CONNECT_LIMIT <= start < outage["until"]
+                max(outage["stop"], outage["login"] - recovery.CONNECT_LIMIT)
+                <= start
+                < outage["until"]
                 for start in answered
             ),
             "seen": recovery.judge(outage, {}, [], set(), connected)["usable"],
