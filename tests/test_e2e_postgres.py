@@ -45,6 +45,7 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import Session
 
 from ibkr_trader.db.adoption import include_object
+from ibkr_trader.db.migrate import update_timescaledb
 from ibkr_trader.db.models import Base
 
 pytestmark = pytest.mark.ci_e2e
@@ -91,7 +92,14 @@ def _server_url() -> tuple[URL, str]:
 
 @pytest.fixture(scope="module")
 def scratch_url() -> Iterator[URL]:
-    """A database of its own on the dev server, empty, dropped when the module is done."""
+    """The database the module's tests share, migrated by `migrated`."""
+    with _scratch_database() as url:
+        yield url
+
+
+@contextmanager
+def _scratch_database() -> Iterator[URL]:
+    """A database of its own on the dev server, empty, dropped when the caller is done."""
     server, where = _server_url()
     name = f"{SCRATCH_PREFIX}{uuid4().hex[:12]}"
     admin = sa.create_engine(server, isolation_level="AUTOCOMMIT")
@@ -160,6 +168,39 @@ def test_price_bars_is_a_hypertable_on_the_timescaledb_image(migrated):
             )
         ).scalars()
         assert list(found) == ["price_bars"]
+
+
+def test_an_extension_older_than_the_image_is_updated():
+    """What a `db` image bump leaves in the deployed volume: the extension at the version
+    before the image's own. Only a real server refuses an update from a session that has
+    already loaded the old library, so only here can the two connections be shown to work."""
+    with _scratch_database() as url:
+        engine = sa.create_engine(url, poolclass=sa.NullPool, isolation_level="AUTOCOMMIT")
+        with engine.connect() as connection:
+            # The image's init script installs its own version in template1.
+            connection.execute(sa.text("DROP EXTENSION IF EXISTS timescaledb"))
+        with engine.connect() as connection:
+            shipped, older = connection.execute(
+                sa.text(
+                    "SELECT e.default_version, v.version FROM pg_available_extensions e "
+                    "JOIN pg_available_extension_versions v USING (name) "
+                    "WHERE name = 'timescaledb' AND v.version <> e.default_version "
+                    r"AND v.version ~ '^\d+\.\d+\.\d+$' "
+                    "ORDER BY string_to_array(v.version, '.')::int[] DESC LIMIT 1"
+                )
+            ).one()
+        with engine.connect() as connection:
+            connection.execute(sa.text(f"CREATE EXTENSION timescaledb VERSION '{older}'"))
+
+        dsn = url.render_as_string(hide_password=False)
+        assert update_timescaledb(dsn) is True
+        assert update_timescaledb(dsn) is False
+
+        with engine.connect() as connection:
+            installed = connection.execute(
+                sa.text("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")
+            ).scalar_one()
+        assert installed == shipped
 
 
 def test_every_ui_read_answers_on_a_freshly_migrated_postgres(migrated, tmp_path):

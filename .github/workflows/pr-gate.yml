@@ -191,7 +191,7 @@ jobs:
     # once strangers spend its quota (tests/test_workflow_images.py in devkit).
     services:
       db:
-        image: mirror.gcr.io/timescale/timescaledb:2.17.2-pg16
+        image: mirror.gcr.io/timescale/timescaledb:2.32.3-pg16
         env:
           POSTGRES_USER: trader
           POSTGRES_PASSWORD: trader # pragma: allowlist secret

@@ -38,14 +38,20 @@ unique/PK constraint); the ORM still declares `id` alone, which is what SQLite t
 plain Postgres or SQLite the schema migration is a **no-op**, so tests and CI never require
 the extension.
 
-The dev database image is `timescale/timescaledb:2.17.2-pg16` (see `docker-compose.yml`) — a
-drop-in Postgres 16; without `CREATE EXTENSION timescaledb` it behaves exactly like
-`postgres:16`.
+The database image is the `timescale/timescaledb` one `docker-compose.yml` pins — a drop-in
+Postgres 16; without `CREATE EXTENSION timescaledb` it behaves exactly like `postgres:16`.
+
+**A newer TimescaleDB on the same Postgres major needs no dump.** The new image opens the
+volume with the extension at its old version, on the old library it also ships, and
+`serve --migrate` then runs `ALTER EXTENSION timescaledb UPDATE`
+(`ibkr_trader.db.migrate.update_timescaledb`) before the migrations. Until that has run, the
+compression policy can fail every run. Where no `app` runs, do it by hand:
+`docker compose exec db psql -X -U trader -d ibkr_trader -c "ALTER EXTENSION timescaledb UPDATE"`.
 
 ### Backing up / rebuilding the DB volume
 
-The extension lives in the image, so switching images (or upgrading Postgres major versions)
-means dumping and restoring the `pgdata` volume. **Always `pg_dump` to a dated file first:**
+Moving to a different image family or a new Postgres major version means dumping and
+restoring the `pgdata` volume. **Always `pg_dump` to a dated file first:**
 
 ```bash
 # 1. quiesce writers and back up (plain SQL, portable across the image swap)
