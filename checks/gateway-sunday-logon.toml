@@ -1,20 +1,27 @@
 # An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`),
 # deferred by robo QA for #266: its promise shows only once a Sunday 07:05 cold restart
 # and the Monday nightly restart after it have happened on the real gateway.
+#
+# Its checker failed it on 2026-12-22: the case was the Sunday login alone, so it could pass
+# before the 23:59 restart that caused the symptom had run. The case is now the whole run of
+# events the request names, up to an API client served on the Monday.
 
 request = "Cold-restart the IB gateway every Sunday so Monday's restart logs in (#266)."
 symptom = "On Monday 2026-12-21 the nightly IBC auto-restart reused the token IBKR voids each Sunday ~01:00 ET; the login dialog sat LOGGED_OUT, no login was attempted, and the paper job failed with GatewayNotLoggedIn from the US open."
 asked = "2026-12-21"
 # The ibkr_trader collector stack (ib-gateway + app) runs on this PC.
 on = "DESKTOP-B9FC8VP"
-# Nothing to judge until a Sunday cold restart has happened (first due 2026-12-27 07:05).
-case = "sunday_fresh_logins"
+# Nothing to judge until a Sunday-night restart has followed a Sunday cold login, and its
+# Monday has come (first due 2026-12-28).
+case = "mondays_up_after_a_cold_sunday"
 
 run = [
   '"{python}" "{checkout}\checks\gateway_logon.py"',
 ]
 
-[measure.sunday_fresh_logins]
+# Sundays with a fresh login, whose night's automatic restart logged in before Monday's US
+# open and served an API client that Monday.
+[measure.mondays_up_after_a_cold_sunday]
 min = 1
 
 [measure.stuck_logged_out]

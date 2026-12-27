@@ -5,8 +5,12 @@ Reads the running `ib-gateway` container's own log (`docker logs --timestamps`, 
 line carries a UTC time whatever clock IBC printed in) and probes the API from the `app`
 container with `ibkr-trader ibkr-check`. Prints `name = value` lines:
 
+- `mondays_up_after_a_cold_sunday`: the case, whole. A Sunday with a fresh login (below),
+  then that night's automatic restart, then a login before the US open on Monday, then an
+  API client served on that Monday.
 - `sunday_fresh_logins`: Sundays on which IBC logged `Login has completed` after IBKR's
-  ~01:00 ET token void -- the weekly full logon `TWS_COLD_RESTART` promises.
+  ~01:00 ET token void -- the weekly full logon `TWS_COLD_RESTART` promises. Printed to
+  read a wait by; the case above cannot count without one.
 - `stuck_logged_out`: login dialogs that opened `LOGGED_OUT` and were followed by neither
   a login attempt nor a completed login within ten minutes -- the 2026-12-21 symptom.
 - `api_connected`: 1 when `ibkr-check` reaches the gateway (retried, so a restart minute
@@ -28,6 +32,14 @@ APP = "ibkr_trader-app-1"
 STUCK_AFTER = dt.timedelta(minutes=10)
 # IBKR voids the auto-restart token around 01:00 ET on Sunday; a login after that is fresh.
 TOKEN_VOID_HOUR = 1
+# The automatic restart is at 23:59 ET (`AutoRestartTime`), and may take past midnight.
+NIGHT = dt.time(23)
+US_OPEN = dt.time(9, 30)
+RESTARTING = ("Restart in progress", "IBC will restart shortly")
+# What the gateway prints as an API client leaves it, so one was served.
+CLIENT_SERVED = "remove Client"
+
+Event = tuple[dt.datetime, str]
 
 
 def _nth_sunday(year: int, month: int, n: int) -> dt.date:
@@ -56,20 +68,43 @@ def parse(lines: Iterable[str]) -> Iterator[tuple[dt.datetime, str]]:
         yield when, text
 
 
-def sunday_fresh_logins(events: list[tuple[dt.datetime, str]]) -> int:
+def logged_in(text: str) -> bool:
+    """Whether IBC says a login completed. It also logs `Login has completed: exiting via
+    [File, Close] menu` as a cold restart begins, which is a logout."""
+    return text.rstrip().endswith("Login has completed")
+
+
+def fresh_sundays(events: list[Event]) -> list[dt.date]:
+    """The Sundays the gateway logged in on after IBKR voided the week's token, and before
+    that night's own restart, whose login is the one the fresh one is for."""
     days = set()
     for when, text in events:
         local = to_eastern(when)
-        if (
-            "Login has completed" in text
-            and local.weekday() == 6
-            and local.hour >= TOKEN_VOID_HOUR
-        ):
+        fresh = dt.time(TOKEN_VOID_HOUR) <= local.time() < NIGHT
+        if logged_in(text) and local.weekday() == 6 and fresh:
             days.add(local.date())
-    return len(days)
+    return sorted(days)
 
 
-def stuck_logged_out(events: list[tuple[dt.datetime, str]], now: dt.datetime) -> int:
+def up_on_monday(events: list[Event], sunday: dt.date) -> bool:
+    """Whether the restart of the night after `sunday` logged in before Monday's US open,
+    and the gateway then served an API client that Monday."""
+    monday = sunday + dt.timedelta(days=1)
+    night = dt.datetime.combine(sunday, NIGHT)
+    opens = dt.datetime.combine(monday, US_OPEN)
+    local = [(to_eastern(when), text) for when, text in events]
+    restarted = [
+        at for at, text in local if night <= at < opens and any(said in text for said in RESTARTING)
+    ]
+    if not restarted:
+        return False
+    logins = [at for at, text in local if restarted[0] <= at < opens and logged_in(text)]
+    return bool(logins) and any(
+        CLIENT_SERVED in text and at >= logins[0] and at.date() == monday for at, text in local
+    )
+
+
+def stuck_logged_out(events: list[Event], now: dt.datetime) -> int:
     stuck = 0
     for i, (when, text) in enumerate(events):
         if "LoginState is LOGGED_OUT" not in text or now - when < STUCK_AFTER:
@@ -85,8 +120,10 @@ def stuck_logged_out(events: list[tuple[dt.datetime, str]], now: dt.datetime) ->
 
 def report(lines: Iterable[str], now: dt.datetime, connected: bool) -> list[str]:
     events = list(parse(lines))
+    sundays = fresh_sundays(events)
     return [
-        f"sunday_fresh_logins = {sunday_fresh_logins(events)}",
+        f"mondays_up_after_a_cold_sunday = {sum(up_on_monday(events, day) for day in sundays)}",
+        f"sunday_fresh_logins = {len(sundays)}",
         f"stuck_logged_out = {stuck_logged_out(events, now)}",
         f"api_connected = {int(connected)}",
     ]
