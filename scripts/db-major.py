@@ -251,6 +251,15 @@ class Docker:
         named = ["--filter", f"{label}.project={PROJECT}", "--filter", f"{label}.service={name}"]
         return self.must("listing containers", "ps", "-q", *named).split()
 
+    def memory_cap(self, container: str) -> str:
+        """Read off the container: a PC's .env may set another cap than compose's default,
+        which a report of the move once gave instead. Never a reason to fail the run."""
+        said = self.call("inspect", "-f", "{{.HostConfig.Memory}}", container)
+        if said.returncode != 0 or not said.stdout.strip().isdigit():
+            return "unknown"
+        cap = int(said.stdout)
+        return f"{cap // 1024**2} MB" if cap else "none"
+
     def stop(self, container: str) -> None:
         self.must(f"stopping {container}", "stop", "-t", "240", container)
 
@@ -513,6 +522,7 @@ class Migration:
         if said != f"1|{NEW_MAJOR}":
             raise MajorError(f"the started db answered {said!r}, not a row from {NEW_MAJOR}")
         self.step(f"db runs from compose on PostgreSQL {NEW_MAJOR}, and writes and reads")
+        self.step(f"db's memory cap on this PC: {self.docker.memory_cap(running[0])}")
 
     def put_back(self) -> bool:
         """Undo: the unfinished volume goes, and the old version runs again. Whether it does."""
