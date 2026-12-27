@@ -66,6 +66,7 @@ SOURCE, TARGET = "ibkr-db-major-old", "ibkr-db-major-new"
 OK, FAILED, STRANDED, REFUSED = 0, 1, 2, 3
 QUICK, HEAVY = 300.0, 4 * 3600.0
 READY_TRIES = 300
+PULL_TRIES, PULL_PAUSE = 4, 30.0
 #: The dump, the new volume, and its write-ahead log can all be on the disk checked.
 SPACE_FACTOR = 3
 GIB = 1024**3
@@ -348,9 +349,17 @@ class Migration:
     # --- what is there --------------------------------------------------------------
 
     def pull(self, image: str) -> None:
-        if self.docker.call("image", "inspect", image).returncode != 0:
-            self.step(f"pulling {image}")
-            self.docker.must(f"pulling {image}", "pull", "-q", image, timeout=HEAVY)
+        """Fetch `image` unless it is here. A PC that sleeps mid-download cuts it short."""
+        if self.docker.call("image", "inspect", image).returncode == 0:
+            return
+        self.step(f"pulling {image}")
+        for _ in range(PULL_TRIES - 1):
+            done = self.docker.call("pull", "-q", image, timeout=HEAVY)
+            if done.returncode == 0:
+                return
+            self.step(f"the download broke off, trying again: {done.stderr.strip()[-300:]}")
+            self.docker.sleep(PULL_PAUSE)
+        self.docker.must(f"pulling {image}", "pull", "-q", image, timeout=HEAVY)
 
     def new_ready(self) -> bool:
         path = f"{NEW_MAJOR}/docker/PG_VERSION"

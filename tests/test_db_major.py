@@ -164,7 +164,7 @@ class FakeDocker:
 @pytest.fixture
 def run(tmp_path, monkeypatch):
     monkeypatch.setattr(major, "ROLLBACK_FILE", tmp_path / "logs" / "old.yml")
-    monkeypatch.setattr(major.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(major, "PULL_PAUSE", 0)  # `Docker` bound the real sleep at import
     artifact = tmp_path / "logs" / "db-major.json"
 
     def go(docker, *argv, now=SUNDAY):
@@ -292,6 +292,34 @@ def test_a_disk_without_room_stops_before_the_dump(run, monkeypatch):
     code, report = run(docker)
     assert code == major.FAILED and "needs 3 times its size" in report["error"]
     assert old_version_runs(docker) and not any("pg_dump" in call for call in docker.calls)
+
+
+@pytest.mark.parametrize(("cut", "code"), [(1, 0), (3, 0), (99, major.FAILED)])
+def test_a_download_cut_short_is_tried_again_before_anything_stops(run, cut, code):
+    """DESKTOP-ML5F3PJ went to sleep six minutes into one on 2026-12-27, which ended the run."""
+
+    class Fresh(FakeDocker):
+        pulls: list[str] = []
+
+        def do_image(self, _args, _stdin):
+            return major.Result(1, "", "No such image")
+
+        def do_pull(self, args, _stdin):
+            self.pulls = [*self.pulls, args[-1]]
+            if self.pulls.count(args[-1]) <= cut:
+                return major.Result(1, "", "short read: unexpected EOF")
+            return args[-1]
+
+    docker = Fresh()
+    ended, report = run(docker)
+    assert ended == code
+    if code:
+        assert "unexpected EOF" in report["error"]
+        assert len(docker.pulls) == major.PULL_TRIES
+        assert not any(call[1] in {"stop", "rm", "run"} for call in docker.calls)
+    else:
+        assert len(docker.pulls) == 2 * (cut + 1)
+        assert sum("trying again" in step for step in report["steps"]) == 2 * cut
 
 
 def test_a_second_run_changes_nothing_and_keeps_the_first_record(run):
