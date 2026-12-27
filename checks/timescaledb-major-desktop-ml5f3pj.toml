@@ -1,0 +1,39 @@
+# The same request as timescaledb-major.toml, for the copy of the database this PC kept when
+# the collector moved to DESKTOP-B9FC8VP on 2026-12-14.
+
+request = "Upgrade timescale/timescaledb 2-pg16 -> 2-pg18 to its end on DESKTOP-ML5F3PJ too, data included: the running major is the new one and the data is no smaller than recorded."
+symptom = "Until 2026-12-27 this PC still held a 37 GB PostgreSQL 16 database in the volume ibkr_trader_pgdata, which the PostgreSQL 18 that docker-compose.yml pins cannot open."
+asked = "2026-12-27"
+on = "DESKTOP-ML5F3PJ"
+# It waits for a migration in progress, then counts 35 million rows.
+timeout = 1800
+# Nothing writes to this copy, so it may be stopped for a while: red only after a day.
+needs = ["ibkr_trader-db-1"]
+
+run = ['"{python}" "{checkout}\checks\timescaledb_major.py"']
+
+# No bound on `app_running`: the collector does not run here, so 0 is right.
+[measure.running_major]
+min = 18
+
+# Each floor is the "before" record of this PC's logs/db-major.json, taken on PostgreSQL 16.
+[measure.social_posts]
+min = 27633781
+
+[measure.daily_price_bars]
+min = 6526547
+
+[measure.news_articles]
+min = 401189
+
+[measure.sec_facts]
+min = 92663
+
+[measure.predictions]
+min = 105582
+
+[measure.macro_observations]
+min = 88157
+
+[measure.orders]
+min = 1

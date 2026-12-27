@@ -88,6 +88,17 @@ def test_every_bound_is_measured_and_every_table_exists(capsys):
     assert {sql.split(" FROM ")[1].split()[0] for sql in list(check.QUERIES.values())[1:]} <= tables
 
 
+def test_the_copy_without_the_app_is_held_to_every_table_and_not_to_the_app(capsys):
+    """DESKTOP-ML5F3PJ holds the data and not the collector."""
+    path = REPO_ROOT / "checks" / "timescaledb-major-desktop-ml5f3pj.toml"
+    declared = tomllib.loads(path.read_text("utf-8"))
+    assert check.main(stand_in(state=f"false {STARTED}")) == 0
+    printed = {line.split(" = ")[0] for line in capsys.readouterr().out.splitlines()}
+    assert set(declared["measure"]) == printed - {"app_running"} == set(check.QUERIES)
+    assert declared["on"] == "DESKTOP-ML5F3PJ"
+    assert declared["measure"]["running_major"] == {"min": 18}
+
+
 def test_it_names_the_containers_the_migration_works_in():
     source = (REPO_ROOT / "scripts" / "db-major.py").read_text("utf-8")
     old, new = check.MIGRATING

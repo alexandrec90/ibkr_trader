@@ -1,0 +1,29 @@
+# A month after this PC's copy of the database moved to PostgreSQL 18.
+when = "after:2027-01-27T18:00-05:00"
+on = "DESKTOP-ML5F3PJ"
+agent = """
+ibkr_trader's database moved from PostgreSQL 16 to 18, and this PC kept the old volume
+ibkr_trader_pgdata and the backup taken then for a month. Remove them now, only if the move
+is still good.
+
+In the ibkr_trader checkout the worktrees hang off, run python checks/timescaledb_major.py
+and hold what it prints against the bounds in checks/timescaledb-major-desktop-ml5f3pj.toml,
+without editing them (app_running = 0 is right: the collector runs on DESKTOP-B9FC8VP). If
+the db container is only stopped, start it with docker compose up -d --wait db first. Also
+read logs/db-major.json: its state must be "migrated" and its "at" at least four weeks ago,
+and docker inspect ibkr_trader-db-1 must show the volume ibkr_trader_pgdata18 and not
+ibkr_trader_pgdata.
+
+If any of that does not hold, remove nothing. Find out why, fix it, and ship the fix with a
+copy of this file under a new name and a later date.
+
+If all of it holds, remove exactly these:
+- docker volume rm ibkr_trader_pgdata, after docker ps -a --filter volume=ibkr_trader_pgdata
+  shows no container on it. Never use docker volume prune or compose down with -v.
+- the backup logs/db-major.json names (ibkr_trader-pg16-20261227T212810Z), in
+  ibkr_trader-backups in the user's home folder: the .dump, and the .globals.sql and .json
+  with the same name.
+
+Leave ibkr_trader_pgdata18 and everything else alone, then run the check again: it must
+still pass.
+"""
