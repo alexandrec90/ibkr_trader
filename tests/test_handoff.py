@@ -143,6 +143,7 @@ def make_deps(tmp_path, runner, s3):
         now=lambda: NOW,
         clock=iter(range(10_000)).__next__,
         sleep=lambda _s: None,
+        prepare_volume=lambda: runner.calls.append(["PREPARE"]),
     )
 
 
@@ -394,6 +395,7 @@ def test_import_restores_serially_in_order_and_marks_imported(tmp_path):
 
     restore_at = runner.calls.index(restore_cmd)
     assert [step(c) for c in runner.calls] == [
+        ("PREPARE",),  # compose will not create the volume it starts `db` on
         ("up", "-d", "db"),
         ("exec", "-T", "db", "pg_isready", "-h", "127.0.0.1"),
         ("--profile", "app", "stop", "app"),
@@ -470,6 +472,18 @@ def test_import_failed_restore_keeps_the_marker_pending(tmp_path):
     assert runner.calls[-2][-1] == "SELECT timescaledb_post_restore()"
     assert runner.calls[-1] == ["exec", "-T", "db", "rm", "-f", "/tmp/handoff.dump"]
     assert list(deps.tmp_root.iterdir()) == []
+
+
+def test_prepare_volume_runs_init_and_reports_a_refusal():
+    seen = []
+
+    def runner(code, out):
+        return lambda argv, _t: (seen.append(argv), handoff.CommandResult(code, out))[1]
+
+    handoff.prepare_volume(runner(0, "db-major init: already"))
+    assert Path(seen[0][1]).name == "db-major.py" and seen[0][2:] == ["init"]
+    with pytest.raises(handoff.HandoffError, match="holds a PostgreSQL 16 database"):
+        handoff.prepare_volume(runner(1, "FAILED: x holds a PostgreSQL 16 database"))
 
 
 def test_import_ignorable_restore_errors_pass(tmp_path):

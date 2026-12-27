@@ -190,6 +190,17 @@ command = ["{python}", "scripts/db-revision.py"]
 args = [{ name = "message", kind = "text", flag = "--message", required = true }]
 
 [[scripts.run]]
+name = "db-major-init"
+description = "Create this PC's empty database volume, where it has none (docker compose never does)"
+command = ["{python}", "scripts/db-major.py", "init"]
+
+[[scripts.run]]
+name = "db-major-migrate"
+description = "Carry this PC's database onto the PostgreSQL major docker-compose.yml pins; the old one is kept"
+command = ["{python}", "scripts/db-major.py", "migrate"]
+args = [{ name = "backup-dir", kind = "text", flag = "--backup-dir" }]
+
+[[scripts.run]]
 name = "docker-down"
 description = "Stop this project's containers across every compose profile (volumes kept)"
 command = ["{python}", "scripts/docker-down.py"]

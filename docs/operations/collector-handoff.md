@@ -1,7 +1,7 @@
 # Moving the collector between PCs
 
 The collector — the `app` service and its TimescaleDB `db` — runs on one of two Windows
-PCs, and the database lives in that PC's `pgdata` volume. Switching PCs moves the database
+PCs, and the database lives in that PC's `ibkr_trader_pgdata18` volume. Switching PCs moves the database
 with it, through the same bucket the [cold-data archive](remote-archive.md) uses: no new
 credentials, just the `ARCHIVE_S3_*` keys already in `.env` (`ARCHIVE_BACKEND` is not
 consulted, only the bucket and its credentials).
@@ -30,8 +30,9 @@ docker compose up -d --build app                                       # on PC-B
 - **pending** — one GET of the marker, no Docker. Prints the marker when it is `exported`
   and addressed to this host; prints nothing otherwise; exits 2 when the bucket cannot be
   read.
-- **import** — downloads and checks the dump against the marker's size and sha256, starts
-  `db`, stops `app`, drops and recreates the database, and restores it **serially** between
+- **import** — downloads and checks the dump against the marker's size and sha256, makes the
+  database volume where there is none (`scripts/db-major.py init`), starts `db`,
+  stops `app`, drops and recreates the database, and restores it **serially** between
   `timescaledb_pre_restore()` and `timescaledb_post_restore()`, then `ANALYZE`. It never
   starts `app`: that is devkit's step, and `serve --migrate` brings the schema forward on
   start. The marker becomes `state: imported`, `by`, `imported_at`.

@@ -11,7 +11,7 @@ ingested Postgres data, the uv package cache, git history, IB Gateway).
 - **Python packages** — uv installs from a global cache using hardlinks, so each
   worktree's `uv sync` produces its own `.venv` that points at the same files on disk.
   Isolation without duplication.
-- **Docker image layers** — `postgres:16` and the ib-gateway image exist once in the
+- **Docker image layers** — the TimescaleDB image and the ib-gateway image exist once in the
   Docker layer store regardless of how many containers reference them.
 
 ## What is shared as a single running instance
@@ -20,9 +20,9 @@ ingested Postgres data, the uv package cache, git history, IB Gateway).
 
 Never run a second Postgres container. `docker-compose.yml` pins `name: ibkr_trader`
 so `docker compose up -d db` from *any* worktree resolves to the same project and the
-same `pgdata` volume — without the pin, Compose derives the project name from the
-directory, and a worktree named `ibkr_trader-a` would silently create a second
-Postgres container/volume and collide on host port 5433.
+same `ibkr_trader_pgdata18` volume — without the pin, Compose derives the project name
+from the directory, and a worktree named `ibkr_trader-a` would silently create a second
+Postgres container on it and collide on host port 5433.
 
 Isolation between agents happens one level down, as logical databases in the shared
 server:

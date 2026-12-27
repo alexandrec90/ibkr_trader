@@ -1,0 +1,40 @@
+# alex-pc was off on 2026-12-27, when the two PCs that answered were searched. It may hold a
+# database: the collector moves between PCs, and a move leaves the old copy where it was.
+when = "merged"
+on = "alex-pc"
+agent = """
+ibkr_trader's database moved from PostgreSQL 16 to 18 (timescale/timescaledb 2-pg16 ->
+2-pg18 in docker-compose.yml), and this PC could not be searched for PostgreSQL 16 data at
+the time. Look for it here: docker ps -a, docker images and docker volume ls for anything
+named ibkr_trader or timescale, above all the volume ibkr_trader_pgdata. Never delete or
+overwrite any of it, and never run compose down with -v.
+
+If there is none, change nothing and say so: that is the finished state.
+
+If there is some, carry it over. In the ibkr_trader checkout that deploys it (the one the
+worktrees hang off, clean and fast-forwarded to origin's default branch), with DEVKIT the
+devkit checkout beside it:
+
+1. python DEVKIT/scripts/collectors.py status. Only if this PC is the one that runs
+   ibkr_trader's collector, stop it: collectors.py stop-here ibkr_trader.
+2. python scripts/db-major.py migrate, in the background; a full database needs up to an
+   hour. It stops the writers, backs up to ibkr_trader-backups in the user's home folder,
+   restores into the volume ibkr_trader_pgdata18, compares every table's rows and hash,
+   starts `db` on 18, and starts 16 again if any of that fails; logs/db-major.json says what
+   happened. Exit 3 means the paper loop may trade now (Monday to Friday, 12:30 to 21:15
+   UTC): put back what step 1 stopped, ship a copy of this file under a new name with
+   when = "outside:07:00-16:30 UTC-05:00 mon-fri", and stop there.
+3. Only if you stopped it in step 1: collectors.py run-here ibkr_trader, then
+   collectors.py maintain. After an exit 1 compose cannot start `app` against the old
+   version: docker start the ibkr_trader app and ib-gateway containers instead, then fix the
+   cause and ship it with a copy of this file under a new name.
+
+Then confirm that the database reads and writes, through the app where it runs here. Ship
+two files in one change. checks/timescaledb-major-alex-pc.toml, as
+.claude/rules/local-e2e.md describes, with on set to this PC, modelled on
+checks/timescaledb-major.toml: the running major (18), the rows of the tables
+checks/timescaledb_major.py counts, no fewer than the "before" record in logs/db-major.json,
+and, only where the app runs here, its health. And a .devkit-queue agent task, with when set
+to a moment one month out and on set to this PC, that removes the volume ibkr_trader_pgdata
+and the backup named in logs/db-major.json only if that check is passing then.
+"""

@@ -12,7 +12,7 @@ That is precisely the bug this replaced. "Stop: Docker Stack" existed in both th
 project and carameli with the same label and different commands behind it, so the
 answer to "what does Stop do" depended on which window you were in.
 
-Named volumes are never touched: `pgdata` holds the ingested bar history, and
+Named volumes are never touched: `pgdata18` holds the ingested bar history, and
 re-ingesting it is measured in hours against rate-limited APIs. `-v`/`--volumes` must
 never appear here — this runs from a one-click task over a project picker.
 

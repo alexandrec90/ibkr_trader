@@ -13,10 +13,10 @@ Default flow (aggressive — stops Docker briefly, then restores it):
 
 HARD SAFETY RULE (CLAUDE.md: Postgres is the single source of truth): this NEVER runs
 `docker volume prune` or passes `--volumes`. Step 1's `compose down` detaches the named
-volume `ibkr_trader_pgdata`, which is exactly why `--volumes` would then delete it — so we
-never use it, and we assert the volume still exists after pruning. All ingested bars/
-fundamentals live in that volume and survive every run (the container + `postgres:16` image
-are recreated/re-pulled by step 5).
+volume `ibkr_trader_pgdata18`, which is exactly why `--volumes` would then delete it — so we
+never use it, and we assert that every database volume that was there still exists after
+pruning. All ingested bars/fundamentals live in that volume and survive every run (the
+container + database image are recreated/re-pulled by step 5).
 
 Windows/WSL2 only for the compaction step. `diskpart compact vdisk` needs an ELEVATED shell;
 if this runs unelevated, quitting Docker Desktop still triggers its own reclaim, but for the
@@ -42,7 +42,8 @@ from pathlib import Path
 
 #: Named volumes that must survive every prune, no matter what. We never prune volumes at all;
 #: this is asserted post-prune so any regression fails loudly instead of silently losing data.
-PROTECTED_VOLUMES = ("ibkr_trader_pgdata",)
+#: The second is PostgreSQL 16's, the way back that scripts/db-major.py leaves for a month.
+PROTECTED_VOLUMES = ("ibkr_trader_pgdata18", "ibkr_trader_pgdata")
 
 
 def run(argv: list[str]) -> tuple[int, str]:
@@ -65,22 +66,33 @@ def step(label: str, argv: list[str]) -> int:
     return code
 
 
-def assert_volumes_survived() -> None:
+def protected_volumes() -> list[str]:
+    """The protected volumes this PC has: a PC rarely holds both majors'."""
+    code, out = run(["docker", "volume", "ls", "--format", "{{.Name}}"])
+    found = [v for v in PROTECTED_VOLUMES if v in set(out.splitlines())]
+    if code != 0 or not found:
+        print(f"\n[FATAL] no database volume found, so nothing can be checked: {out[-300:]}")
+        sys.exit(2)
+    return found
+
+
+def assert_volumes_survived(before: list[str]) -> None:
     _, out = run(["docker", "volume", "ls", "--format", "{{.Name}}"])
-    missing = [v for v in PROTECTED_VOLUMES if v not in set(out.splitlines())]
+    missing = [v for v in before if v not in set(out.splitlines())]
     if missing:
         print(f"\n[FATAL] protected volume(s) missing after prune: {missing}")
         sys.exit(2)
-    print(f"  protected volumes intact: {', '.join(PROTECTED_VOLUMES)}")
+    print(f"  protected volumes intact: {', '.join(before)}")
 
 
 def prune() -> None:
     print("=== Prune (max reclaim; volumes always preserved) ===")
+    before = protected_volumes()
     step("Stopping the stack", ["docker", "compose", "down"])
     # No --volumes anywhere: stopped containers, unused networks, ALL unused images, ALL cache.
     step("Pruning containers/networks/images", ["docker", "system", "prune", "-af"])
     step("Pruning all build cache", ["docker", "builder", "prune", "-af"])
-    assert_volumes_survived()
+    assert_volumes_survived(before)
 
 
 def pip_reclaim() -> None:
