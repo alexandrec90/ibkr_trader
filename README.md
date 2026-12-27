@@ -24,6 +24,7 @@ uv sync                    # add --extra ml for the ML training deps
 cp .env.example .env      # fill in keys as you get them
 
 # 3. Database (Postgres on host port 5433 — 5432 was taken on the dev machine)
+python scripts/db-major.py init   # once per PC: compose does not create the volume itself
 docker compose up -d db
 uv run alembic upgrade head
 

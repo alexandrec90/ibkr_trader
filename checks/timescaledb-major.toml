@@ -1,0 +1,47 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`), for
+# the database's move to a new PostgreSQL major, which its queue task runs after the merge.
+
+request = "Upgrade timescale/timescaledb 2-pg16 -> 2-pg18 to its end, data included: the running major is the new one, the data is no smaller than recorded, and the application is healthy."
+symptom = "Until 2026-12-27 docker-compose.yml pinned PostgreSQL 16 and nothing moved it: a major cannot open the volume of the one before, so the new image alone would have come up on an empty database."
+asked = "2026-12-27"
+# The ibkr_trader collector stack (db + app) runs on this PC.
+on = "DESKTOP-B9FC8VP"
+# Nothing to judge until .devkit-queue/timescaledb-18-desktop-b9fc8vp-1227.toml has run.
+case = "running_major"
+# It waits for a migration in progress, then counts 35 million rows.
+timeout = 1800
+
+run = ['"{python}" "{checkout}\checks\timescaledb_major.py"']
+
+[measure.running_major]
+min = 18
+
+# Each floor is what the live database held on 2026-12-27, before the move. Nothing deletes
+# from these tables, so a count below its floor is lost data.
+[measure.social_posts]
+min = 27718003
+
+[measure.daily_price_bars]
+min = 6582830
+
+[measure.news_articles]
+min = 430151
+
+[measure.sec_facts]
+min = 92918
+
+[measure.predictions]
+min = 105582
+
+[measure.macro_observations]
+min = 88228
+
+[measure.orders]
+min = 1
+
+[measure.app_running]
+min = 1
+
+# Some job writes a row every half hour or so, at night and on weekends too.
+[measure.app_silent_hours]
+max = 12

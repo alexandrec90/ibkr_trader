@@ -102,6 +102,7 @@ SCRIPTS_NOT_IN_CATALOG = {
     "task-artifact-runner.py": "a wrapper the other scripts call",
     "devkit_manifest.py": "agent/CI tooling",
     "green-ref.py": "agent/CI tooling",
+    "db-major.py": "stops the database this UI reads; on devkit's scripts page",
     "handoff.py": "agent/CI tooling",
     "land.py": "agent/CI tooling",
     "land_check.py": "agent/CI tooling",

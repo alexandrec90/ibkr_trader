@@ -4,7 +4,7 @@
 # The explicit project name below pins the Compose project regardless of the checkout
 # directory. Without it, running `docker compose up` from a git worktree (directory name
 # `ibkr_trader-a` etc.) would derive a different project name and silently create a second
-# Postgres container + pgdata volume and collide on host port 5433. With it, every worktree
+# Postgres container and collide on host port 5433. With it, every worktree
 # resolves to the same shared infra containers. See docs/operations/parallel-worktrees.md.
 # The paper ib-gateway service needs TWS_USERID_PAPER/TWS_PASSWORD_PAPER in .env and a human to
 # approve 2FA periodically.
@@ -13,12 +13,23 @@ name: ibkr_trader
 
 services:
   db:
-    # TimescaleDB is Postgres 16 plus the timescaledb extension (price_bars is a compressed
+    # TimescaleDB is Postgres 18 plus the timescaledb extension (price_bars is a compressed
     # hypertable — see migrations/…_timescaledb_price_bars_hypertable.py and
     # docs/operations/remote-archive.md). The image is a drop-in Postgres: without CREATE EXTENSION it
-    # behaves exactly like postgres:16, and the schema migration only converts price_bars when
+    # behaves exactly like postgres:18, and the schema migration only converts price_bars when
     # the extension is present, so tests/CI on plain Postgres or SQLite are unaffected.
-    image: timescale/timescaledb:2.32.3-pg16
+    image: timescale/timescaledb:2.32.3-pg18
+    # A new major on a new volume would otherwise initdb an empty database and serve it. The
+    # server starts only on data scripts/db-major.py put there: `migrate` where this PC had
+    # a Postgres 16 volume, `init` where it had none.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+        echo "refusing to start on no data: run python scripts/db-major.py migrate (or init)" >&2;
+        exit 1; fi; exec docker-entrypoint.sh "$$@"
+      - --
     restart: unless-stopped
     # The image runs timescaledb-tune at initdb, which sizes shared_buffers to 25% of the
     # memory Docker shows it -- ~1 GB inside a 4 GB WSL VM on a 16 GB box, for a ~1.2 GB
@@ -60,7 +71,8 @@ services:
       # this is not a per-worktree offset.
       - "127.0.0.1:${DB_HOST_PORT:-5433}:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # The parent folder, as the images from 18 on want it: PGDATA is `18/docker` under it.
+      - pgdata18:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-trader} -d ${POSTGRES_DB:-ibkr_trader}"]
       interval: 5s
@@ -167,5 +179,9 @@ services:
     memswap_limit: ${APP_MEM_LIMIT:-1536m}
 
 volumes:
-  pgdata:
+  # External, so compose never creates it: where scripts/db-major.py has not run, `up` stops at
+  # "external volume not found" and leaves the running Postgres 16 container as it is.
+  pgdata18:
+    name: ibkr_trader_pgdata18
+    external: true
   applogs:

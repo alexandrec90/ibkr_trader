@@ -69,6 +69,7 @@ uv sync                        # setup: create .venv, install locked deps + dev 
 uv sync --extra ml             # + ML training extras (lightgbm/scikit-learn)
 uv add <pkg>                   # add a runtime dep (updates pyproject.toml + uv.lock)
 uv lock                        # re-resolve after editing pyproject.toml by hand
+python scripts/db-major.py init   # once on a new PC: the db volume, which compose never creates
 docker compose up -d db        # postgres (see "What each container is for" below)
 docker compose --profile ibkr up -d   # + IB Gateway (needs TWS_USERID/PASSWORD in .env)
 docker compose stop            # stop this project's containers (keeps data; `start` to resume)
@@ -109,7 +110,10 @@ and review it before upgrading.
   what carries a merged migration to the database: devkit's collector redeploy is only
   `compose up -d --build`, so the container runs `alembic upgrade head` itself on start.
 
-Prefer `stop` over `down` so the `pgdata` volume and its schema survive.
+Prefer `stop` over `down` so the `pgdata18` volume and its schema survive. It holds one
+Postgres major; `external volume "ibkr_trader_pgdata18" not found` means this PC still needs
+`python scripts/db-major.py migrate` (or `init`):
+[docs/operations/remote-archive.md](docs/operations/remote-archive.md#backing-up--rebuilding-the-db-volume).
 
 ## Architecture
 

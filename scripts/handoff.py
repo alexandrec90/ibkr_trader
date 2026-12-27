@@ -2,7 +2,8 @@
 """Hand the collector's database from one PC to the other through the archive bucket.
 
 The collector (`app` plus its TimescaleDB `db`) runs on one of two Windows PCs, and the
-database lives in whichever PC's `pgdata` volume. Moving it is a `pg_dump -Fc` on one side
+database lives in whichever PC's `ibkr_trader_pgdata18` volume (made there by
+`scripts/db-major.py init`, which `import` runs). Moving it is a `pg_dump -Fc` on one side
 and a restore on the other, with the dump parked in the same S3-compatible bucket the cold
 archive uses (`ARCHIVE_S3_*` in `.env`, docs/operations/remote-archive.md). devkit's
 `scripts/collectors.py` drives it: it is stdlib-only and cannot talk to the bucket, so it
@@ -262,6 +263,17 @@ class Deps:
     now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
+    prepare_volume: Callable[[], None] = field(default=lambda: prepare_volume())
+
+
+def prepare_volume(runner: Runner = run_command) -> None:
+    """The volume compose refuses to create itself, on a PC taking the collector over for the
+    first time. A PC with an older major's data is refused here: `migrate` is what it needs."""
+    script = REPO_ROOT / "scripts" / "db-major.py"
+    done = runner([sys.executable, str(script), "init"], HEAVY_TIMEOUT)
+    if done.returncode != 0:
+        said = (done.stdout.strip() or done.stderr.strip())[-1500:]
+        raise HandoffError(f"preparing the database volume failed: {said}")
 
 
 def export(deps: Deps, from_host: str, to_host: str) -> dict[str, Any]:
@@ -426,6 +438,7 @@ def import_dump(deps: Deps, host: str) -> dict[str, Any]:
         except Exception as exc:
             raise HandoffError(f"download failed: {type(exc).__name__}: {exc}") from exc
         verify_dump(local, marker)
+        deps.prepare_volume()
         compose.run(["up", "-d", "db"], "starting db")
         wait_ready(deps)
         compose.run(["--profile", "app", "stop", "app"], "stopping app")

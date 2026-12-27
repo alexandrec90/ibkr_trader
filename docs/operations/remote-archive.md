@@ -39,7 +39,7 @@ plain Postgres or SQLite the schema migration is a **no-op**, so tests and CI ne
 the extension.
 
 The database image is the `timescale/timescaledb` one `docker-compose.yml` pins — a drop-in
-Postgres 16; without `CREATE EXTENSION timescaledb` it behaves exactly like `postgres:16`.
+Postgres 18; without `CREATE EXTENSION timescaledb` it behaves exactly like `postgres:18`.
 
 **A newer TimescaleDB on the same Postgres major needs no dump.** The new image opens the
 volume with the extension at its old version, on the old library it also ships, and
@@ -50,30 +50,31 @@ compression policy can fail every run. Where no `app` runs, do it by hand:
 
 ### Backing up / rebuilding the DB volume
 
-Moving to a different image family or a new Postgres major version means dumping and
-restoring the `pgdata` volume. **Always `pg_dump` to a dated file first:**
+Each Postgres major has a volume of its own: `ibkr_trader_pgdata18` now, `ibkr_trader_pgdata`
+for 16. The volume is `external` in `docker-compose.yml` and the `db` service refuses to start
+on an empty one, so a PC that was never carried over keeps its old container running
+(`external volume "ibkr_trader_pgdata18" not found`) instead of coming up on no data.
 
 ```bash
-# 1. quiesce writers and back up (plain SQL, portable across the image swap)
-docker compose stop app
-docker compose exec -T db pg_dump -U trader -d ibkr_trader --no-owner --no-privileges \
-  > "pgdata_backup_$(date +%Y%m%d_%H%M%S).sql"
-
-# 2. swap the image (edit docker-compose.yml) and recreate the volume from empty
-docker compose stop db && docker compose rm -f db
-docker volume rm ibkr_trader_pgdata
-docker compose up -d db          # waits healthy on the new image
-
-# 3. restore, then let migrations convert price_bars into a hypertable
-docker compose exec -T db psql -U trader -d ibkr_trader < pgdata_backup_YYYYMMDD_HHMMSS.sql
-uv run alembic upgrade head
-docker compose start app
+python scripts/db-major.py migrate   # this PC has a Postgres 16 database
+python scripts/db-major.py init      # this PC has none yet
 ```
 
-The dump is plain Postgres (no Timescale objects), so it restores cleanly onto either image;
-`alembic upgrade head` then applies the hypertable/compression migration when the extension is
-present. Keep backups out of git (they hold the full DB) — write them to a scratch/external
-path, never the repo.
+`migrate` backs the database up to `~/ibkr_trader-backups` (never the repo: it is the whole
+database), restores it into the new volume, and starts `db` there only if every table's rows,
+sequences, indexes and policies are equal. If anything fails it starts Postgres 16 again. It
+refuses while the paper loop may trade, and never deletes the old volume or the backup. The
+steps, exit codes and options are in the script's docstring; each run writes
+`logs/db-major.json`. Stop the collector first where devkit runs it (`collectors.py stop-here
+ibkr_trader`, then `run-here`), so its 15-minute pass does not start `app` mid-way.
+
+**Going back to 16 later**, while its volume still exists, means reverting the commit that
+moved `docker-compose.yml` to 18: what was written since stays in the 18 volume. For the same
+reason, never run `docker compose up` from a branch older than that commit: it starts
+Postgres 16 on the old volume.
+
+**The next major** moves `OLD_MAJOR`, `NEW_MAJOR` and the volume names in that script, and the
+image, mount and volume in `docker-compose.yml`, in one change.
 
 ## Safety model
 

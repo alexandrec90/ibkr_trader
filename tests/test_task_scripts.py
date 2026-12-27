@@ -242,7 +242,7 @@ def test_docker_prune_never_requests_volume_deletion(monkeypatch):
         return 0
 
     monkeypatch.setattr(script, "step", fake_step)
-    monkeypatch.setattr(script, "assert_volumes_survived", lambda: None)
+    monkeypatch.setattr(script, "run", lambda _command: (0, "ibkr_trader_pgdata18"))
 
     script.prune()
 
@@ -257,12 +257,18 @@ def test_docker_prune_never_requests_volume_deletion(monkeypatch):
 
 def test_docker_prune_stops_if_protected_volume_is_missing(monkeypatch, capsys):
     script = load_script("docker-prune.py")
+    monkeypatch.setattr(script, "run", lambda _command: (0, "ibkr_trader_pgdata\nother"))
+    # A PC still on, or never on, PostgreSQL 16 has one of the two, and that one is watched.
+    assert script.protected_volumes() == ["ibkr_trader_pgdata"]
+
     monkeypatch.setattr(script, "run", lambda _command: (0, "some_other_volume"))
+    with pytest.raises(SystemExit, match="2"):
+        script.assert_volumes_survived(["ibkr_trader_pgdata"])
+    assert "protected volume(s) missing" in capsys.readouterr().out
 
     with pytest.raises(SystemExit, match="2"):
-        script.assert_volumes_survived()
-
-    assert "protected volume(s) missing" in capsys.readouterr().out
+        script.protected_volumes()
+    assert "no database volume found" in capsys.readouterr().out
 
 
 def test_reorder_todo_moves_complete_items_and_is_idempotent():
