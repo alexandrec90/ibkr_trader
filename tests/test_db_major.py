@@ -50,6 +50,7 @@ class FakeDocker:
         self.restore_stderr = 'pg_restore: error: extension "timescaledb" already exists'
         self.behind = ""
         self.probe = "1|18"
+        self.memory = "805306368"
         self.calls: list[list[str]] = []
         self.compose_files: list[list[str]] = []
         self.__dict__.update(options)
@@ -125,6 +126,8 @@ class FakeDocker:
         return "a log line"
 
     def do_inspect(self, args, _stdin):
+        if "{{.HostConfig.Memory}}" in args:
+            return self.memory
         return "true" if self.containers[args[-1]]["up"] else "false"
 
     def do_run(self, args, _stdin):
@@ -320,6 +323,21 @@ def test_a_download_cut_short_is_tried_again_before_anything_stops(run, cut, cod
     else:
         assert len(docker.pulls) == 2 * (cut + 1)
         assert sum("trying again" in step for step in report["steps"]) == 2 * cut
+
+
+@pytest.mark.parametrize(
+    ("memory", "said"),
+    [
+        ("1610612736", "1536 MB"),
+        ("0", "none"),
+        (major.Result(1, "", "No such container"), "unknown"),
+    ],
+)
+def test_the_record_gives_the_cap_the_database_really_has(run, memory, said):
+    """DESKTOP-ML5F3PJ's was reported on 2026-12-27 as compose's default, half of it."""
+    code, report = run(FakeDocker(memory=memory))
+    assert code == 0 and report["state"] == "migrated"
+    assert report["steps"][-1].endswith(f"db's memory cap on this PC: {said}")
 
 
 def test_a_second_run_changes_nothing_and_keeps_the_first_record(run):

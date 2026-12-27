@@ -1,0 +1,19 @@
+# What #317 said of the database it left running, corrected: it quoted docker-compose.yml's
+# default, and this PC's .env sets DB_MEM_LIMIT.
+
+request = "The db left running on DESKTOP-ML5F3PJ has a memory cap, and it is the one this PC's own settings give it: 1536 MB on 2026-12-27, from DB_MEM_LIMIT in its .env."
+symptom = "The report of the PostgreSQL 18 move said the cap was 768 MB. The container had 1536 MB, twice that."
+asked = "2026-12-27"
+on = "DESKTOP-ML5F3PJ"
+# Nothing writes to this copy, so it may be stopped for a while.
+needs = ["ibkr_trader-db-1"]
+
+# `{deployed}`: the settings are in the main checkout's .env, which no worktree has.
+run = ['"{python}" "{checkout}\checks\db_memory_cap.py" "{deployed}"']
+
+[measure.db_cap_mib]
+min = 1
+
+# Container against settings, not against 1536: the owner may change the setting.
+[measure.off_by_mib]
+max = 0
