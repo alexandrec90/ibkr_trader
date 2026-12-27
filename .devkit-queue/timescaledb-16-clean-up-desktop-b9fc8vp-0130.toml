@@ -18,9 +18,10 @@ copy of this file under a new name, dated four weeks after the move really happe
 If all of it holds, remove exactly these:
 - docker volume rm ibkr_trader_pgdata, after docker ps -a --filter volume=ibkr_trader_pgdata
   shows no container on it. Never use docker volume prune or compose down with -v.
-- the backup logs/db-major.json names, and the rehearsal's from 2026-12-27
-  (ibkr_trader-pg16-20261227T073142Z), both in ibkr_trader-backups in the user's home
-  folder: for each the .dump, and the .globals.sql and .json with the same name.
+- the backup logs/db-major.json names (ibkr_trader-pg16-20261227T090708Z), the rehearsal's
+  from 2026-12-27 (ibkr_trader-pg16-20261227T073142Z), and that of a first run that was
+  killed part-way (ibkr_trader-pg16-20261227T083756Z), all in ibkr_trader-backups in the
+  user's home folder: for each the .dump, and the .globals.sql and .json with the same name.
 
 Leave ibkr_trader_pgdata18 and everything else alone, then run the check again: it must
 still pass.
