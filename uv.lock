@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11.5"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform != 'darwin'",
@@ -1711,7 +1711,8 @@ requires-dist = [
     { name = "pandera", specifier = ">=0.32.1" },
     { name = "plotly", marker = "extra == 'report'", specifier = ">=5.22" },
     { name = "polars", marker = "extra == 'research'", specifier = ">=1.0" },
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.1" },
+    { name = "psycopg", specifier = ">=3.1" },
+    { name = "psycopg", extras = ["binary"] },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pydantic-settings", specifier = ">=2.2" },
     { name = "scikit-learn", marker = "extra == 'ml'", specifier = ">=1.5" },
