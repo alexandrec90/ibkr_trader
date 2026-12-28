@@ -1,4 +1,7 @@
-"""`pyproject.toml` declares its dependencies in a form Dependabot can update."""
+"""`pyproject.toml` names each dependency in a form Dependabot's uv updater can look up.
+
+That is not enough to get one updated here, where that updater cannot run
+(`.github/dependabot.yml`); `checks/psycopg_age.py` measures whether psycopg is."""
 
 import re
 import tomllib
@@ -37,7 +40,7 @@ def test_an_extra_without_its_bare_name_is_found() -> None:
 
 
 def test_every_dependency_with_an_extra_is_declared_bare_too() -> None:
-    """Dependabot looks `name[extra]` up in `uv.lock` under that whole name, finds no
+    """Dependabot's uv updater looks `name[extra]` up in `uv.lock` under that whole name, finds no
     version, and skips it on every run without an error (dependabot-core#16431)."""
     requirements = declared()
     assert "psycopg[binary]" in requirements

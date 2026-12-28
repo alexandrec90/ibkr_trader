@@ -1,14 +1,15 @@
-# Dependabot keeps dependencies current and surfaces security advisories via PRs.
-# Scope: Python libraries (pyproject.toml) + any GitHub Actions we add later.
-#
-# NOTE: our pyproject pins are floors (`>=`) and uv.lock records what is tested. A floor says
-# what the code needs, so the Python entry uses `increase-if-necessary`: a bump the floor
-# already allows leaves pyproject alone. PR Gate validates every update PR, and its
-# `uv sync --locked` fails one whose lock no longer resolves. Enable security alerts in the
-# repo settings (Security → Code security) so advisories open PRs even between scheduled runs.
+# Dependabot opens update PRs for the frontend, the images and the GitHub Actions. It opens
+# none for the Python libraries: see the first entry.
 version: 2
 updates:
-  # Python dependencies declared in pyproject.toml.
+  # Python dependencies declared in pyproject.toml. This entry updates nothing, and its runs
+  # end green: the `pip` updater does not read uv.lock, and `lockfile-only` forbids it the
+  # floors in pyproject.toml ("No update possible" for all 30 that were behind, 2026-12-28).
+  # No setting fixes that. The `uv` updater, which security updates use, aborts on the
+  # `../data-lake` path source, and raising floors without uv.lock fails the PR Gate's
+  # `uv sync --locked`. What moves these libraries is devkit's fix pass, which sends a
+  # session at one behind a release that has been out three weeks, and
+  # checks/psycopg-gets-updates.toml measures that it does.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
@@ -31,8 +32,8 @@ updates:
           - "minor"
           - "patch"
 
-  # The local UI's frontend (frontend/package-lock.json). Same shape as the Python entry:
-  # lockfile bumps, minors and patches batched, majors individual; PR Gate's `frontend`
+  # The local UI's frontend (frontend/package-lock.json). Lockfile
+  # bumps, minors and patches batched, majors individual; PR Gate's `frontend`
   # job builds and tests each one.
   - package-ecosystem: "npm"
     directory: "/frontend"
