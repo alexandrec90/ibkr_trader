@@ -9,6 +9,7 @@ of `docker logs --timestamps`. It runs on the project's own interpreter.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import socket
@@ -16,7 +17,7 @@ import struct
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,8 @@ MARKET = datetime(2026, 12, 28, 20, 45, tzinfo=UTC)
 # The job that closes first, and what fails: nothing, the database, or the account.
 FAILING = [(PAPER, "database"), (PAPER, "account"), (PROBE, "database"), (PROBE, "account")]
 PAIRS = [(PAPER, ""), (PROBE, ""), *FAILING, *FAILING, *FAILING[:2]]
+# How long one session of a pair waits for the other to open.
+TURN_SECONDS = 8.0
 
 
 def frame(text: str) -> bytes:
@@ -56,30 +59,62 @@ def reply(fields: list[str], account: str) -> bytes:
     return frame(REPLIES[fields[0]].format(account=account, id=request_id))
 
 
+class Pair:
+    """Two sessions held open at once, `first` closing first, however late a busy PC runs one."""
+
+    def __init__(self, first: int) -> None:
+        self._first = first
+        self._both_open = threading.Barrier(2)
+        self._first_closed = threading.Event()
+
+    def wait_turn(self, client: int) -> None:
+        """Return when this client may be answered. Where the other never comes, answer it
+        anyway, within the jobs' own 15 s timeout: the check then counts a pair too few."""
+        with contextlib.suppress(threading.BrokenBarrierError):
+            self._both_open.wait(timeout=TURN_SECONDS)
+        if client != self._first:
+            self._first_closed.wait(timeout=TURN_SECONDS / 2)
+        time.sleep(0.2)
+
+    def closed(self, client: int) -> None:
+        if client == self._first:
+            self._first_closed.set()
+
+
 class Gateway:
-    """The API server. `account` is what it is logged into, `slow` the client kept waiting."""
+    """The API server. `account` is what it is logged into, `pair` the sessions it expects."""
 
     def __init__(self) -> None:
         self.account = GOOD
-        self.slow = PROBE
+        self.pair: Pair | None = None
         self._listener = socket.create_server(("127.0.0.1", 0))
         self.port = self._listener.getsockname()[1]
         threading.Thread(target=self._accept, daemon=True).start()
+
+    def expect_pair(self, first: int, account: str) -> None:
+        self.pair = Pair(first)
+        self.account = account
 
     def _accept(self) -> None:
         while True:
             threading.Thread(target=self._serve, args=self._listener.accept(), daemon=True).start()
 
     def _serve(self, conn: socket.socket, _address: object) -> None:
-        with conn, conn.makefile("rb") as stream:
-            for message in messages(stream):
-                fields = message.split("\0")
-                if message.startswith("v"):
-                    conn.sendall(frame("176|20261228 15:45:00 EST"))
-                    continue
-                if fields[0] == "71":
-                    time.sleep(0.6 if int(fields[2]) == self.slow else 0.2)
-                conn.sendall(reply(fields[:-1], self.account))
+        pair, client = self.pair, 0
+        try:
+            with conn, conn.makefile("rb") as stream:
+                for message in messages(stream):
+                    fields = message.split("\0")
+                    if message.startswith("v"):
+                        conn.sendall(frame("176|20261228 15:45:00 EST"))
+                        continue
+                    if fields[0] == "71" and pair:
+                        client = int(fields[2])
+                        pair.wait_turn(client)
+                    conn.sendall(reply(fields[:-1], self.account))
+        finally:
+            if pair:
+                pair.closed(client)
 
 
 def messages(stream: Any) -> Iterator[str]:
@@ -127,11 +162,29 @@ def point_at(port: int) -> None:
     socket.getaddrinfo = resolved
 
 
+def run_together(jobs: dict[str, Callable[[], object]]) -> None:
+    """Start the jobs at one instant, as `serve` does, and return once all have ended."""
+    from apscheduler.events import EVENT_JOB_SUBMITTED
+    from apscheduler.schedulers.background import BackgroundScheduler
+
+    pair = BackgroundScheduler(timezone="UTC")
+    submitted = threading.Semaphore(0)
+    pair.add_listener(lambda _event: submitted.release(), EVENT_JOB_SUBMITTED)
+    at = datetime.fromtimestamp(time.time() + 0.2, UTC)
+    for label, job in jobs.items():
+        # No grace time: by default a job that a busy PC starts a second late is dropped.
+        pair.add_job(job, "date", run_date=at, id=label, misfire_grace_time=None)
+    pair.start()
+    started = [submitted.acquire(timeout=30) for _ in jobs]
+    pair.shutdown(wait=True)  # waits for the submitted jobs to end, and drops any other
+    if not all(started):
+        raise SystemExit("the scheduler did not start every job within 30 s")
+
+
 def run_pairs(folder: Path, gateway: Gateway) -> None:
     # Imported here: the settings are read from the environment as these load. `ib_async`
     # comes first, as in `serve`, where the probe has run long before `paper` does.
     import ib_async  # noqa: F401
-    from apscheduler.schedulers.background import BackgroundScheduler
 
     from ibkr_trader import paper, scheduler
     from ibkr_trader.config import get_settings
@@ -146,19 +199,16 @@ def run_pairs(folder: Path, gateway: Gateway) -> None:
         "paper": paper.paper_trading_job(settings, clock=lambda: MARKET),
     }
     for first, failing in PAIRS:
-        gateway.slow = PROBE if first == PAPER else PAPER
-        gateway.account = WRONG if failing == "account" else GOOD
+        gateway.expect_pair(first, WRONG if failing == "account" else GOOD)
         Base.metadata.drop_all(get_engine())
         if failing != "database":
             Base.metadata.create_all(get_engine())
-        pair = BackgroundScheduler(timezone="UTC")
-        at = datetime.fromtimestamp(time.time() + 0.2, UTC)
-        for label, job in jobs.items():
-            guarded = scheduler._guard(job, label, artifact_path=str(folder / "health.json"))
-            pair.add_job(guarded, "date", run_date=at, id=label)
-        pair.start()
-        time.sleep(0.5)  # both have started: `shutdown` waits for them to end
-        pair.shutdown(wait=True)
+        run_together(
+            {
+                label: scheduler._guard(job, label, artifact_path=str(folder / "health.json"))
+                for label, job in jobs.items()
+            }
+        )
 
 
 def main(argv: list[str]) -> int:
