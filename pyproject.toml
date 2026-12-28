@@ -13,8 +13,9 @@ dependencies = [
     "ib_async>=1.0",
     "SQLAlchemy>=2.0",
     "alembic>=1.13",
-    # The bare name carries the floor: Dependabot never updates a package declared only with
-    # an extra (dependabot/dependabot-core#16431).
+    # The bare name carries the floor: Dependabot's uv updater skips a package declared only
+    # with an extra (dependabot/dependabot-core#16431). That alone gets psycopg no update PR
+    # here: .github/dependabot.yml says what does move it.
     "psycopg>=3.1",
     "psycopg[binary]",
     "pydantic>=2.7",

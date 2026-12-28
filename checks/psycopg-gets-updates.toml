@@ -1,0 +1,15 @@
+# What #322 promised, corrected: it said Dependabot would now update psycopg, and no
+# Dependabot setting can make it here (the comment on the Python entry in
+# .github/dependabot.yml says why). What the promise was for is that psycopg gets updated.
+
+request = "psycopg gets its updates in this project, instead of being skipped on every run while the run ends green."
+symptom = "Dependabot's run of 2026-12-28 on the merged #322 found psycopg 3.3.11, logged `No update possible for psycopg` and ended green. The lock still held 3.3.4, though 3.3.5 had been out since 2026-08-31, 119 days."
+asked = "2026-12-28"
+
+# `{checkout}`: the lock on the default branch is what the next deploy installs.
+run = ['"{python}" "{checkout}\checks\psycopg_age.py" "{checkout}"']
+
+# devkit's fix pass sends a session at a library behind a release that has been out three
+# weeks, whatever Dependabot did; a week more is for that session to land it.
+[measure.psycopg_days_behind]
+max = 28
