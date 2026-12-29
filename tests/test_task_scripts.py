@@ -594,6 +594,21 @@ def test_questrade_main_runs_the_cli_from_the_repo_root(monkeypatch):
     assert kwargs == {"cwd": script.REPO_ROOT, "check": False}
 
 
+def test_questrade_session_skips_uv(monkeypatch):
+    """Another PC waits on the answer over SSH, and a `uv` sync would hold it up."""
+    script = load_script("questrade-task.py")
+    seen = []
+    monkeypatch.setattr(script.shutil, "which", lambda _: "uv")
+    monkeypatch.setattr(
+        script.subprocess,
+        "run",
+        lambda argv, **_kwargs: seen.append(argv) or SimpleNamespace(returncode=0),
+    )
+
+    assert script.main(["session"]) == 0
+    assert seen == [[script.python_exe(), "-m", "ibkr_trader.cli", "questrade", "session"]]
+
+
 def test_report_models_is_not_a_cli_view():
     script = load_script("report-task.py")
     with pytest.raises(ValueError, match="not a CLI view"):

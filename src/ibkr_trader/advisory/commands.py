@@ -38,7 +38,7 @@ def _connect() -> "QuestradeClient":
 
 @questrade_app.command("check")
 def questrade_check() -> None:
-    """List each account's equity and spendable cash: proves the token works (and rotates it)."""
+    """List each account's equity and spendable cash: proves the login works from this PC."""
     from ibkr_trader.advisory.questrade import QuestradeError
     from ibkr_trader.advisory.report import account_line
     from ibkr_trader.advisory.sync import account_states
@@ -50,7 +50,19 @@ def questrade_check() -> None:
         _fail(str(exc))
     for state in states:
         typer.echo(account_line(state))
-    typer.echo(f"{len(states)} active account(s); the rotated token was saved to {ENV_FILE}")
+    typer.echo(f"{len(states)} active account(s)")
+
+
+@questrade_app.command("session", hidden=True)
+def questrade_session() -> None:
+    """Answer another PC over SSH: one JSON line holding a session, or why there is none.
+
+    Its stdin is that PC's own token, or a blank line. The answer is a credential."""
+    import sys
+
+    from ibkr_trader.advisory.session import answer
+
+    typer.echo(answer(sys.stdin.readline().strip()))
 
 
 @questrade_app.command("plan")

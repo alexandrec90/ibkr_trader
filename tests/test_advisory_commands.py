@@ -34,7 +34,9 @@ TARGETS = StrategyTargets("core", date(2026, 10, 1), [TargetWeight("XIC", "CAD",
 
 
 @pytest.fixture(autouse=True)
-def _fresh_settings():
+def _fresh_settings(monkeypatch):
+    """This PC's own token: the login the PCs share is `test_questrade_session.py`'s."""
+    monkeypatch.setenv("QUESTRADE_HOST", "")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

@@ -41,9 +41,10 @@ class PlanResult:
 
 
 def connect(env_file: Path = ENV_FILE) -> "QuestradeClient":
-    """Log in with the token in ``env_file``, which the login rewrites with its replacement.
+    """A client on the login every PC shares (``advisory/session.py``).
 
-    The file is read on every call, never the cached ``Settings``: a long-running process
+    With ``QUESTRADE_HOST`` blank nothing is shared: this PC logs in with the token in
+    ``env_file``, which the login rewrites with its replacement. The file is read on every call, never the cached ``Settings``: a long-running process
     (the UI) caches the token it started with, and its first login spends that one and
     saves the next here.
     """
@@ -53,8 +54,15 @@ def connect(env_file: Path = ENV_FILE) -> "QuestradeClient":
         QuestradeClient,
         QuestradeError,
     )
+    from ibkr_trader.advisory.session import obtain
     from ibkr_trader.config import get_settings
 
+    host = get_settings().questrade_host.strip()
+    if host:
+        try:
+            return QuestradeClient.on(obtain(host, env_file))
+        except (QuestradeError, OSError) as exc:
+            raise PlanError(str(exc)) from exc
     store = EnvTokenStore(env_file)
     token = store.load()
     if not token:

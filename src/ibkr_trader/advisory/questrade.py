@@ -41,7 +41,8 @@ OPEN_ORDER_LOOKBACK_DAYS = 30
 TOKEN_HELP = (
     "a Questrade token works once and expires 7 days after it was generated: in the API "
     "Centre open Personal applications, click 'New manual authorization', then 'Generate "
-    f"new token for manual authorization', and paste it into {TOKEN_KEY} in .env"
+    f"new token for manual authorization', and paste it into {TOKEN_KEY} in .env, on "
+    "any PC"
 )
 
 #: ``url, headers -> parsed JSON``. Injected so tests never touch the network.
@@ -123,6 +124,15 @@ class EnvTokenStore:
         os.replace(tmp, self.path)
 
 
+@dataclass(frozen=True)
+class Session:
+    """What a login gives: the access token, the server it is for, and when it ends."""
+
+    api_server: str
+    access_token: str = field(repr=False)
+    expires_at: float
+
+
 @dataclass
 class QuestradeClient:
     """An authenticated, throttled, GET-only session against one ``api_server``."""
@@ -138,6 +148,16 @@ class QuestradeClient:
     def connect(
         cls, store: EnvTokenStore, token: str, transport: Transport = urllib_get
     ) -> "QuestradeClient":
+        """A client on a fresh ``login``."""
+        return cls.on(cls.login(store, token, transport), transport)
+
+    @classmethod
+    def on(cls, session: Session, transport: Transport = urllib_get) -> "QuestradeClient":
+        """A client on a session some PC already logged in to (``advisory/session.py``)."""
+        return cls(session.api_server, session.access_token, transport=transport)
+
+    @staticmethod
+    def login(store: EnvTokenStore, token: str, transport: Transport = urllib_get) -> Session:
         """Redeem ``token`` and persist its replacement to ``store`` before returning."""
         store.check_writable()
         query = urllib.parse.urlencode({"grant_type": "refresh_token", "refresh_token": token})
@@ -147,10 +167,10 @@ class QuestradeClient:
             message = str(exc).replace(token, "<redacted>")
             raise QuestradeError(f"login failed ({message}); {TOKEN_HELP}") from None
         store.save(auth["refresh_token"])
-        return cls(
+        return Session(
             api_server=auth["api_server"].rstrip("/") + "/",
             access_token=auth["access_token"],
-            transport=transport,
+            expires_at=time.time() + float(auth.get("expires_in") or 0),
         )
 
     def get(self, path: str, params: dict[str, str] | None = None) -> dict:
