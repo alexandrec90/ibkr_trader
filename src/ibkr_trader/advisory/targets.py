@@ -9,6 +9,7 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import pairwise
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -22,6 +23,14 @@ VOL_WINDOW = 60
 #: rung spacing is used instead.
 MIN_VOL_RETURNS = 20
 STALE_SNAPSHOT_DAYS = 45
+#: Offered first: a diversified ETF core with a bounded say for stock picking. Chosen for that
+#: spread, not for the countries it holds.
+FIRST_CHOICE = "core_satellite"
+#: Yardsticks for the backtests, not opinions about what to buy, and what to say about each.
+BASELINES = {
+    "equal_weight": "equal_weight is a yardstick, not a view: it holds the first 15 names in the "
+    "database, which are the Canadian ETFs because they were added first",
+}
 
 
 @dataclass(frozen=True)
@@ -66,6 +75,47 @@ def questrade_candidates(symbol: str, currency: str) -> list[str]:
     return list(dict.fromkeys([symbol.upper(), dotted]))
 
 
+def stored_symbol(questrade_symbol: str) -> str:
+    """``questrade_candidates`` the other way: ``TD.TO`` -> ``TD``, ``BRK.B`` -> ``BRK-B``."""
+    return questrade_symbol.upper().removesuffix(".TO").replace(".", "-")
+
+
+def _volatility_window(today: date) -> tuple[datetime, datetime]:
+    start = datetime.combine(today - timedelta(days=VOL_WINDOW * 2 + 30), time.min, tzinfo=UTC)
+    return start, datetime.combine(today, time.max, tzinfo=UTC)
+
+
+def holding_volatility(
+    session: Session, names: set[tuple[str, str]], *, today: date
+) -> dict[tuple[str, str], float]:
+    """Daily volatility per held ``(Questrade symbol, currency)`` the database has bars for."""
+    start, end = _volatility_window(today)
+    out: dict[tuple[str, str], float] = {}
+    for symbol, currency in sorted(names):
+        instrument = session.scalar(
+            select(Instrument)
+            .where(Instrument.symbol == stored_symbol(symbol), Instrument.currency == currency)
+            .limit(1)
+        )
+        if instrument is None:
+            continue
+        series = load_instrument_series(session, instrument, start, end, validate=False)
+        volatility = daily_volatility(series.closes) if series else None
+        if volatility:
+            out[(symbol, currency)] = volatility
+    return out
+
+
+def strategy_choices(session: Session) -> list[dict[str, Any]]:
+    """Every strategy with a snapshot, the one to offer first on top and baselines last."""
+    names = session.scalars(select(StrategySnapshot.strategy).distinct())
+    choices: list[dict[str, Any]] = [
+        {"name": name, "warning": BASELINES.get(name)} for name in names
+    ]
+    choices.sort(key=lambda c: (bool(c["warning"]), c["name"] != FIRST_CHOICE, c["name"]))
+    return choices
+
+
 def latest_targets(
     session: Session, strategy: str, *, today: date | None = None
 ) -> StrategyTargets:
@@ -82,8 +132,7 @@ def latest_targets(
             "(ibkr-trader snapshot run) first"
         )
     today = today or datetime.now(tz=UTC).date()
-    start = datetime.combine(today - timedelta(days=VOL_WINDOW * 2 + 30), time.min, tzinfo=UTC)
-    end = datetime.combine(today, time.max, tzinfo=UTC)
+    start, end = _volatility_window(today)
     weights: list[TargetWeight] = []
     missing: list[str] = []
     for instrument_id, weight in row.weights.items():

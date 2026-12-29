@@ -144,6 +144,12 @@ class Settings(PaperTradingSettings):
     poll_index_prices_minutes: int = 60
     # Yahoo probes per index-prices run: at the shared 2 s Yahoo spacing, 60 is ~3-4 min.
     index_prices_max_yahoo: int = 60
+    # Stocks to start tracking (ibkr_trader.listings): every TSX and US common stock trading at
+    # least this much a day, in CAD, at most so many new ones a run. Each one kept adds a
+    # request to the nightly price poll; at 5 M there were 1,686 to add on 2026-12-29.
+    poll_listings_hours: int = 24
+    listings_min_traded_cad: float = 5_000_000.0
+    listings_max_new: int = 150
     # Where `serve` writes per-job outcomes, and how long it waits for the database before
     # firing the startup jobs. See scheduler.wait_for_database and job_health.
     scheduler_health_file: str = "logs/scheduler-health.json"

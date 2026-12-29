@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ibkr_trader.advisory.planner import AccountPlan, AccountState, PlanConfig
-from ibkr_trader.advisory.targets import STALE_SNAPSHOT_DAYS, StrategyTargets
+from ibkr_trader.advisory.targets import BASELINES, STALE_SNAPSHOT_DAYS, StrategyTargets
 
 if TYPE_CHECKING:
     from ibkr_trader.advisory.service import PlanResult
@@ -42,7 +42,7 @@ def account_line(state: AccountState) -> str:
 
 def plan_notes(targets: StrategyTargets, today: date) -> list[str]:
     """Warnings about the target book itself, shown above every account."""
-    notes = []
+    notes = [BASELINES[targets.strategy]] if targets.strategy in BASELINES else []
     age = (today - targets.asof).days
     if age > STALE_SNAPSHOT_DAYS:
         notes.append(
@@ -73,6 +73,12 @@ def format_plans(plans: list[AccountPlan], title: str, notes: list[str]) -> list
             )
         if not plan.orders:
             lines.append("  (no orders)")
+        for r in plan.reviews:
+            if r.cancel:  # an order that fits is not a recommendation
+                lines.append(
+                    f"  CANCEL open {r.order.side} {r.order.quantity:g} {r.order.symbol}: "
+                    f"{r.reason}"
+                )
         lines += [f"  - {note}" for note in plan.notes]
         if plan.orders:
             lines.append(f"  cash left after every buy fills: {_money(plan.cash_left)}")
@@ -92,6 +98,7 @@ def plan_payload(
                 "account": state.masked,
                 "kind": state.kind.value,
                 "equity_cad": state.equity_cad,
+                "usdcad": state.usdcad,
                 "available": state.available,
                 "holdings": len(state.holdings),
                 "orders": [
@@ -104,8 +111,22 @@ def plan_payload(
                         "notional": o.notional,
                         "good_until": o.good_until.isoformat(),
                         "note": o.note,
+                        "standing": o.standing,
                     }
                     for o in plan.orders
+                ],
+                "open_orders": [
+                    {
+                        "side": r.order.side,
+                        "symbol": r.order.symbol,
+                        "quantity": r.order.quantity,
+                        "limit_price": r.order.limit_price,
+                        "currency": r.order.currency,
+                        "good_until": r.order.good_until,
+                        "cancel": r.cancel,
+                        "reason": r.reason,
+                    }
+                    for r in plan.reviews
                 ],
                 "notes": plan.notes,
                 "cash_left": plan.cash_left,

@@ -141,7 +141,8 @@ COMMANDS_NOT_IN_CATALOG = {
     "backtest factor-report": "report task (report-task.py factor)",
     "snapshot run": "snapshot-monthly task",
     "questrade check": "questrade-check task (questrade-task.py)",
-    "questrade plan": "the Orders page",
+    "questrade plan": "the Questrade page",
+    "questrade portfolio": "the Questrade page",
     **{
         f"ingest {name}": "run-job, or the ingest task (ingest-task.py)"
         for name in (

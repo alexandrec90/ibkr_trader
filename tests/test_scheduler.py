@@ -44,6 +44,9 @@ def _settings(**overrides):
         poll_index_membership_hours=24,
         poll_index_prices_minutes=60,
         index_prices_max_yahoo=60,
+        poll_listings_hours=24,
+        listings_min_traded_cad=5_000_000.0,
+        listings_max_new=2,
         # Off by default here: build_scheduler only registers jobs, and these tests must never
         # be one refactor away from a real socket.
         gateway_watch_enabled=False,
@@ -83,6 +86,7 @@ def test_build_scheduler_registers_all_jobs_with_configured_intervals():
         "prices_poll",
         "index_membership_poll",
         "index_prices_poll",
+        "listings_poll",
         "archive_bars",
         "archive_raw",
         "gateway_watch",
@@ -1576,7 +1580,41 @@ def test_register_market_data_jobs_wires_bars_and_the_index_universe():
         "prices_poll": ("prices", 24 * 3600, True, "18:30"),
         "index_membership_poll": ("index_membership", 24 * 3600, True, ""),
         "index_prices_poll": ("index_prices", 30 * 60, False, ""),
+        "listings_poll": ("listings", 24 * 3600, True, ""),
     }
+
+
+def _new_listings(monkeypatch, track):
+    from ibkr_trader import listings
+
+    names = ("SHOP", "T.TO", "NOK")
+    found = [listings.Listing(name, name, 1e8, None) for name in names]
+    monkeypatch.setattr(listings, "find_new", lambda *, min_traded_cad: found)
+    monkeypatch.setattr(listings, "track", track)
+
+
+def test_poll_listings_adds_a_batch_and_says_how_many_are_left(monkeypatch):
+    def track(listing, today):
+        if listing.symbol == "SHOP":
+            raise RuntimeError("Yahoo timed out")
+        return 750
+
+    _new_listings(monkeypatch, track)
+    assert scheduler.poll_listings(_settings(listings_max_new=2)) == {
+        "added": 1,
+        "added_tsx": 1,
+        "failed": 1,
+        "left": 1,
+    }
+
+
+def test_poll_listings_fails_when_not_one_could_be_added(monkeypatch):
+    def track(listing, today):
+        raise RuntimeError("database down")
+
+    _new_listings(monkeypatch, track)
+    with pytest.raises(RuntimeError):
+        scheduler.poll_listings(_settings())
 
 
 def test_register_text_jobs_wires_the_text_pipeline_in_order():

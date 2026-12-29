@@ -1,0 +1,26 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`).
+
+request = """
+"Where do the names in the database come from? Is it a finite, static list? If so, it
+shouldn't be. I don't want it to be biased toward US or Canadian. I just found it very odd and
+unlikely the model resolved to only recommend Canadian stocks."
+"""
+symptom = "On 2026-12-29 all 73 Canadian names came from a hand-kept file, and 1,686 stocks trading over CAD 5 M a day (118 of them on the TSX; TSMC, ASML and Shell among the others) were not in the database at all."
+asked = "2026-12-29"
+# The PC whose database the strategies choose from.
+on = "DESKTOP-B9FC8VP"
+needs = ["ibkr_trader-db-1"]
+# The search adds a batch a day, so the first days are short of the floors below.
+case = "names_nobody_typed"
+
+run = ['"{python}" "{checkout}\checks\open_universe.py" "{checkout}"']
+
+# Stocks with prices that are in no hand-kept file, never in the S&P 500 and not a tracked IPO.
+[measure.names_nobody_typed]
+min = 1000
+
+# How unevenly the search has served the two countries: the share of what it added that is
+# Canadian. 118 of the 1,686 missing were (7%); a one-sided search reads 0 or 100.
+[measure.canadian_percent_of_them]
+above = 2
+below = 25

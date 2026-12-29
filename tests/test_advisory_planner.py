@@ -15,8 +15,10 @@ from ibkr_trader.advisory.planner import (
     Target,
     cap_weights,
     ladder,
+    monthly_volatility,
     plan_account,
     plan_all,
+    ranking_weight,
     round_to_tick,
     select_targets,
 )
@@ -152,7 +154,7 @@ def test_buys_never_exceed_the_cash_in_their_currency():
 
     assert _spent(plan, "CAD") <= 10_000.0
     assert _spent(plan, "USD") == 0
-    assert any("SPY (50% of the strategy) not opened: no USD cash" in n for n in plan.notes)
+    assert "skipped, not worth converting currency for at 6.0% there and back: SPY" in plan.notes
     assert plan.cash_left["CAD"] == pytest.approx(10_000.0 - _spent(plan, "CAD"))
 
 
@@ -257,13 +259,113 @@ def test_a_stock_past_its_cap_is_trimmed_but_a_broad_etf_is_not():
 
 
 def test_a_holding_outside_the_strategy_is_noted_and_only_sold_with_exits():
-    held = (Holding("XEQT.TO", "CAD", 300, 33.0),)
+    held = (Holding("XEQT.TO", "CAD", 300, 33.0, broad_etf=True),)
     kept = plan_account(_state(cad=0.0, holdings=held), [], CONFIG, TODAY)
     sold = plan_account(_state(cad=0.0, holdings=held), [], PlanConfig(exits=True), TODAY)
 
-    assert kept.orders == []
-    assert kept.notes == ["1 holding(s) outside the strategy (100%), left alone: XEQT.TO 100%"]
+    assert kept.orders == []  # a broad ETF gets no standing sell either
+    assert kept.notes == ["1 holding(s) outside the strategy (100%): XEQT.TO 100%"]
     assert sum(o.quantity for o in sold.orders if o.side == "Sell") == 300
+
+
+def test_a_stock_outside_the_strategy_gets_one_standing_sell_well_above_the_market():
+    held = (Holding("META", "USD", 30, 100.0, daily_vol=0.02),)
+    state = _state(cad=20_000.0, holdings=held)
+
+    (sell,) = [o for o in plan_account(state, [], CONFIG, TODAY).orders if o.side == "Sell"]
+
+    assert sell.standing and sell.quantity == 10  # a third of it
+    move = 1.5 * monthly_volatility(0.02, CONFIG)
+    assert sell.limit_price == pytest.approx(100 * (1 + move), abs=0.01)
+    assert sell.good_until == date(2026, 12, 17)  # 60 days, not the week a rebalance gets
+    assert "may never fill" in sell.note
+
+    off = plan_account(state, [], PlanConfig(standing=False), TODAY)
+    assert off.orders == []
+    working = _state(cad=20_000.0, holdings=held, pending_sells=frozenset({"META"}))
+    assert plan_account(working, [], CONFIG, TODAY).orders == []
+
+
+def test_a_standing_sell_is_never_smaller_than_the_minimum_or_larger_than_the_holding():
+    small = (Holding("MBLY", "USD", 80, 10.0),)  # CAD 1,120: a third is under the minimum
+    tiny = (Holding("VERI", "USD", 80, 1.0),)
+    (sell,) = plan_account(_state(cad=20_000.0, holdings=small), [], CONFIG, TODAY).orders
+    assert sell.quantity == 72  # the fewest shares worth CAD 1,000
+    assert plan_account(_state(cad=20_000.0, holdings=tiny), [], CONFIG, TODAY).orders == []
+
+
+def test_a_stock_outside_the_strategy_past_its_cap_is_trimmed_to_it():
+    """The real LIRA was 94% one stock, and the plan left it alone."""
+    held = (Holding("META", "USD", 100, 100.0),)
+    plan = plan_account(_state(cad=1_000.0, holdings=held), [], CONFIG, TODAY)
+    assert {o.side for o in plan.orders} == {"Sell"} and not any(o.standing for o in plan.orders)
+    assert sum(o.quantity for o in plan.orders) == 78  # 93% -> 20% of 15,000
+    assert "trim from 93% to 20%" in plan.orders[0].note
+
+
+# --- currencies ------------------------------------------------------------------------
+
+
+def test_a_conversion_cuts_a_names_rank_by_the_round_trip_it_has_to_earn_back():
+    usd_only = _state(cad=0.0, usd=10_000.0)
+    xic = _target("XIC.TO", 0.5)
+    assert CONFIG.conversion_round_trip == pytest.approx(0.06)
+    assert CONFIG.conversion_drag == pytest.approx(0.75)
+    assert ranking_weight(usd_only, xic, CONFIG) == pytest.approx(0.125)
+    assert ranking_weight(_state(), xic, CONFIG) == 0.5  # it has the CAD
+    assert PlanConfig(fx_hassle_pct=0.5).conversion_drag == 1.0  # never below zero weight
+
+
+def test_many_names_in_the_wrong_currency_are_one_note_and_no_order():
+    """The real TFSA held USD and got 15 lines, each saying to convert for a Canadian ETF."""
+    targets = [_target(f"S{i}.TO", 1 / 15) for i in range(15)]
+    plan = plan_account(_state(cad=0.0, usd=10_000.0), targets, CONFIG, TODAY)
+    assert plan.orders == []
+    assert len(plan.notes) == 1 and plan.notes[0].startswith("skipped, not worth converting")
+
+
+def test_a_name_that_outranks_a_purchase_after_the_penalty_is_priced_not_bought():
+    targets = [_target("XIC.TO", 0.6, broad_etf=True), _target("SPY", 0.1, broad_etf=True)]
+    plan = plan_account(_state(cad=0.0, usd=100_000.0), targets, CONFIG, TODAY)
+    assert {o.symbol for o in plan.orders} == {"SPY"}
+    assert any(
+        "ranks high enough to convert for" in n
+        and "XIC.TO (CAD 84,000 costs CAD 2,520 each way)" in n
+        for n in plan.notes
+    )
+    hassled = plan_account(
+        _state(cad=0.0, usd=100_000.0), targets, PlanConfig(fx_hassle_pct=0.03), TODAY
+    )
+    assert any(n.startswith("skipped, not worth converting") for n in hassled.notes)
+
+
+def test_cash_an_unlisted_order_may_hold_is_pointed_out():
+    plan = plan_account(_state(reserved={"CAD": 5_000.0, "USD": 3.0}), [], CONFIG, TODAY)
+    assert any("Questrade holds back CAD 5,000 it lists no open order for" in n for n in plan.notes)
+
+
+# --- the names a run does not reach ----------------------------------------------------
+
+
+def test_names_left_for_a_later_run_keep_their_share():
+    """Opening 3 of 12 names used to hand them the whole book: 20% of a large account each."""
+    targets = [_target(f"S{i}", 1 / 12) for i in range(12)]
+    picked, _ = select_targets(_state(cad=0.0, usd=500_000.0), targets, CONFIG)
+    assert [w for _, w in picked] == [pytest.approx(1 / 12)] * 3
+
+
+def test_leftover_cash_bids_for_the_next_names_well_under_the_market():
+    targets = [_target(f"S{i}.TO", 0.2, daily_vol=0.02) for i in range(5)]
+    plan = plan_account(_state(cad=20_000.0), targets, CONFIG, TODAY)
+
+    standing = [o for o in plan.orders if o.standing]
+    assert {o.symbol for o in standing} == {"S3.TO", "S4.TO"}
+    assert all(o.side == "Buy" and o.limit_price < 50 * 0.9 for o in standing)
+    assert _spent(plan, "CAD") <= 20_000.0
+    assert plan.cash_left["CAD"] == pytest.approx(20_000.0 - _spent(plan, "CAD"))
+
+    none_new = plan_account(_state(cad=20_000.0), targets, PlanConfig(max_new_names=0), TODAY)
+    assert none_new.orders == []
 
 
 def test_an_open_sell_order_blocks_a_second_trim():

@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { cash, money, num, pct, signClass, when } from './format.ts'
+import { cash, money, num, pct, signClass, signedMoney, when } from './format.ts'
 
 describe('format', () => {
+  it('puts the sign of a change before the currency', () => {
+    expect(signedMoney(1200)).toBe('+CAD 1,200')
+    expect(signedMoney(-300)).toBe('-CAD 300')
+    expect(signedMoney(0)).toBe('CAD 0')
+    expect(signedMoney(null)).toBe('–')
+  })
+
   it('renders missing and non-finite values as a dash, never NaN', () => {
     for (const fn of [pct, num, money]) {
       expect(fn(null)).toBe('–')

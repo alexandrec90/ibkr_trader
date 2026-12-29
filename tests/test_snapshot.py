@@ -273,7 +273,7 @@ def test_a_series_with_a_malformed_bar_is_left_out_and_reported(session: Session
 
     universe, invalid = load_valid_universe(
         session,
-        ["XEQT", "JUNK", "NOSUCH"],
+        [xeqt, bad, _instrument(session, "NOBARS")],
         datetime(2026, 1, 1, tzinfo=UTC),
         datetime(2026, 7, 11, tzinfo=UTC),
     )
@@ -282,13 +282,37 @@ def test_a_series_with_a_malformed_bar_is_left_out_and_reported(session: Session
         session, strategies=["equal_weight"], asof=today, today=today, config=config
     )
 
-    assert set(universe) == {xeqt.id}  # NOSUCH: no instrument, simply absent
+    assert set(universe) == {xeqt.id}  # NOBARS: nothing to load, simply absent
     assert list(invalid) == ["JUNK"]
     assert "close_within_high_low" in invalid["JUNK"]
     assert set(inputs.universe) == {xeqt.id}
     assert list(inputs.invalid) == ["JUNK"]
     assert list(result.invalid) == ["JUNK"]
     assert result.snapshots[0].params["invalid_series"] == ["JUNK"]
+
+
+def test_two_companies_sharing_a_ticker_are_both_candidates(session: Session):
+    """T is AT&T in New York and Telus in Toronto. Loaded by ticker, one stood in for both."""
+    today = date(2026, 7, 10)
+    att = _instrument(session, "T", currency="CAD")
+    telus = Instrument(symbol="T", exchange="TSX", currency="CAD", sec_type="STK")
+    session.add(telus)
+    session.flush()
+    for offset in range(260):
+        day = today - timedelta(days=259 - offset)
+        _bar(session, att, day, 30.0)
+        _bar(session, telus, day, 20.0)
+    session.flush()
+
+    inputs = decision_inputs(
+        session,
+        today,
+        RegisteredStrategyConfig(
+            eligibility=EligibilityLimits(min_history_days=1, min_avg_dollar_volume=0)
+        ),
+    )
+
+    assert {iid: s.closes[-1] for iid, s in inputs.universe.items()} == {att.id: 30.0, telus.id: 20.0}
 
 
 def test_decision_inputs_refuse_an_empty_database(session: Session):

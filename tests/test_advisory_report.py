@@ -5,7 +5,14 @@ import json
 from datetime import date, datetime
 
 from ibkr_trader.accounts import AccountType
-from ibkr_trader.advisory.planner import AccountPlan, AccountState, OrderTicket, PlanConfig
+from ibkr_trader.advisory.planner import (
+    AccountPlan,
+    AccountState,
+    OpenOrder,
+    OrderReview,
+    OrderTicket,
+    PlanConfig,
+)
 from ibkr_trader.advisory.report import (
     account_line,
     format_plans,
@@ -15,7 +22,7 @@ from ibkr_trader.advisory.report import (
     write_json,
 )
 from ibkr_trader.advisory.service import PlanResult
-from ibkr_trader.advisory.targets import StrategyTargets, TargetWeight
+from ibkr_trader.advisory.targets import BASELINES, StrategyTargets, TargetWeight
 
 TODAY = date(2026, 10, 18)
 STATE = AccountState(
@@ -93,6 +100,34 @@ def test_plan_payload_masks_accounts_and_carries_tickets_notes_and_options():
     assert first["orders"][0]["good_until"] == "2026-10-25"
     assert payload["accounts"][1]["orders"] == []
     assert "12345282" not in json.dumps(payload)
+
+
+def test_reviews_of_open_orders_reach_the_terminal_and_the_page():
+    order = OpenOrder("NVDA", "Buy", 10, "USD", 99.0, order_id=77, good_until="2026-11-02")
+    plan = _plan([])
+    plan.reviews = [OrderReview(order, False, "still fits")]
+    assert "NVDA" not in format_plans([plan], "title", [])  # already made: nothing to do
+    plan.reviews = [OrderReview(order, True, "the strategy does not hold NVDA")]
+    assert "  CANCEL open Buy 10 NVDA: the strategy does not hold NVDA" in format_plans(
+        [plan], "title", []
+    )
+    result = PlanResult("core", date(2026, 10, 1), TODAY, [plan], [])
+    (row,) = plan_payload(result, PlanConfig())["accounts"][0]["open_orders"]
+    assert row == {
+        "side": "Buy",
+        "symbol": "NVDA",
+        "quantity": 10,
+        "limit_price": 99.0,
+        "currency": "USD",
+        "good_until": "2026-11-02",
+        "cancel": True,
+        "reason": "the strategy does not hold NVDA",
+    }
+
+
+def test_planning_from_a_yardstick_says_so():
+    book = StrategyTargets("equal_weight", TODAY, [TargetWeight("XIC", "CAD", 1.0, True, None)])
+    assert plan_notes(book, TODAY) == [BASELINES["equal_weight"]]
 
 
 def test_write_json_writes_what_it_returns(tmp_path):

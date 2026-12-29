@@ -92,8 +92,9 @@ def make_plan(strategy: str, config: PlanConfig, today: date) -> PlanResult:
     from ibkr_trader.advisory.planner import plan_all
     from ibkr_trader.advisory.questrade import QuestradeError
     from ibkr_trader.advisory.report import plan_notes
-    from ibkr_trader.advisory.sync import account_states, resolve_targets
-    from ibkr_trader.advisory.targets import latest_targets
+    from ibkr_trader.advisory.review import review_orders
+    from ibkr_trader.advisory.sync import account_states, resolve_targets, with_volatility
+    from ibkr_trader.advisory.targets import holding_volatility, latest_targets
     from ibkr_trader.db.session import get_session
 
     try:
@@ -111,10 +112,18 @@ def make_plan(strategy: str, config: PlanConfig, today: date) -> PlanResult:
         states = account_states(client)
     except QuestradeError as exc:
         raise PlanError(str(exc)) from exc
+    held = {(h.symbol, h.currency) for state in states for h in state.holdings}
+    if held:
+        with get_session() as session:
+            volatility = holding_volatility(session, held, today=today)
+        states = [with_volatility(state, volatility) for state in states]
+    plans = plan_all(states, resolved, config, today)
+    for plan in plans:
+        plan.reviews = review_orders(plan.account, resolved, config)
     return PlanResult(
         strategy=strategy,
         snapshot_asof=targets.asof,
         today=today,
-        plans=plan_all(states, resolved, config, today),
+        plans=plans,
         notes=plan_notes(targets, today) + notes,
     )

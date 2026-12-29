@@ -754,10 +754,13 @@ def _load_series(
 ) -> Series | None:
     """Load one instrument's daily bars into a Series, looked up by symbol.
 
-    A symbol held by several instruments (a reused ticker priced from two providers) resolves
-    to the first; point-in-time universes load by instrument instead (``load_instrument_series``).
+    A symbol held by several instruments (a reused ticker, or ``T``: AT&T in New York and
+    Telus in Toronto) resolves to the one stored first, which for the curated files is the one
+    they meant. Whoever has the instrument loads by it instead (``load_instrument_series``).
     """
-    instrument = session.scalar(select(Instrument).where(Instrument.symbol == symbol.upper()))
+    instrument = session.scalar(
+        select(Instrument).where(Instrument.symbol == symbol.upper()).order_by(Instrument.id)
+    )
     if instrument is None:
         return None
     return load_instrument_series(

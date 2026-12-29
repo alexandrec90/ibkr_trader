@@ -6,6 +6,7 @@ report run for real.
 
 import json
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -17,7 +18,7 @@ from ibkr_trader import cli
 from ibkr_trader.accounts import AccountType
 from ibkr_trader.advisory import commands, service, sync, targets
 from ibkr_trader.advisory import questrade as qt
-from ibkr_trader.advisory.planner import AccountState, PlanConfig, Target
+from ibkr_trader.advisory.planner import AccountState, Holding, OpenOrder, PlanConfig, Target
 from ibkr_trader.advisory.targets import StrategyTargets, TargetWeight
 from ibkr_trader.config import get_settings
 
@@ -118,6 +119,7 @@ def test_plan_called_directly_honours_its_limits(env, fake_questrade, fake_db, t
         max_position=0.2,
         max_new=3,
         exits=False,
+        fx_hassle=0.015,
         csv_path=str(tmp_path / "o.csv"),
     )
     assert "(no orders)" in capsys.readouterr().out  # nothing reaches a 20,000 minimum
@@ -175,6 +177,24 @@ def test_service_make_plan_returns_the_plans_and_book_notes(env, fake_questrade,
     assert len(result.plans[0].orders) == 3
     assert result.title.startswith("Questrade order plan · core (snapshot 2026-10-01)")
     assert fake_questrade == ["tok-1"]
+
+
+def test_make_plan_prices_holdings_by_their_own_volatility_and_reviews_open_orders(
+    env, fake_questrade, fake_db, monkeypatch
+):
+    order = OpenOrder("NVDA", "Buy", 1, "USD", 100.0)
+    state = replace(
+        STATE, holdings=(Holding("RY.TO", "CAD", 10, 150.0),), open_orders=(order,)
+    )
+    monkeypatch.setattr(sync, "account_states", lambda client: [state])
+    monkeypatch.setattr(
+        targets, "holding_volatility", lambda s, names, today: dict.fromkeys(names, 0.03)
+    )
+
+    (plan,) = service.make_plan("core", PlanConfig(), date(2026, 10, 18)).plans
+
+    assert plan.account.holdings[0].daily_vol == 0.03
+    assert [(r.order, r.cancel) for r in plan.reviews] == [(order, True)]
 
 
 def test_a_long_running_process_logs_in_with_the_token_the_last_login_saved(env, fake_questrade):

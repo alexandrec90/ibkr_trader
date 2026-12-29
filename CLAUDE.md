@@ -136,16 +136,17 @@ Postgres major; `external volume "ibkr_trader_pgdata18" not found` means this PC
   moves that `ref:` and runs `uv lock`; a red nightly sync is the other prompt to do so.
 - `src/ibkr_trader/scheduler.py` — the APScheduler wiring behind `serve`. **A split
   candidate, deliberately not split yet** — read this before proposing to move it:
-  - Fifteen of its seventeen ingestion jobs are pure data-lake ingestion (`social_poll`,
+  - Fifteen of its eighteen ingestion jobs are pure data-lake ingestion (`social_poll`,
     `finnhub_news_poll`, `newsapi_poll`, `finnhub_backfill`, `trends_poll`, `prices_poll`,
     `index_membership_poll`, `index_prices_poll`, `ipo_calendar_poll`, `ipo_filings_poll`,
     `ipo_prices_poll`, `fundamentals_poll`, `earnings_calendar_poll`, `macro_poll`,
     `buybacks_poll`), each importing straight from `data_lake.ingestion.*`. Those are the
     movable part.
-  - Two are **not** and are what block a wholesale move: `sentiment_score` calls
-    `ibkr_trader.signals.sentiment.score_pending`, and `prune_raw` calls
-    `ibkr_trader.maintenance.prune_scored_raw`. Moving the file as-is would make
-    `data_lake` import this package, which is the one thing it must never do —
+  - Three are **not** and are what block a wholesale move: `sentiment_score` calls
+    `ibkr_trader.signals.sentiment.score_pending`, `prune_raw` calls
+    `ibkr_trader.maintenance.prune_scored_raw`, and `listings_poll` calls
+    `ibkr_trader.listings` (finds stocks in Canada and the US that nobody typed in).
+    Moving the file as-is would make `data_lake` import this package, which is the one thing it must never do —
     `tests/test_lake_seam.py::test_package_never_imports_a_consumer` over there fails on
     it by filename. **The split, not the move, is the work.** The `gateway` job
     (`ibkr_trader.gateway_watch`: read-only IB Gateway login probe → owner alert), the
@@ -154,8 +155,8 @@ Postgres major; `external volume "ibkr_trader_pgdata18" not found` means this PC
     `PaperTradingSettings` fields) and the `snapshot` job (`backtest.snapshot`: the monthly
     forward-shadow snapshot, checked every 6 h, taken once per month) are trading-side too
     and stay here in any split.
-  - The real cost is config, not code: `build_scheduler()` and its jobs read thirty-nine
-    fields off `Settings` (`poll_*`, `newsapi_*`, `finnhub_backfill_*`, `prune_raw_*`,
+  - The real cost is config, not code: `build_scheduler()` and its jobs read forty-two
+    fields off `Settings` (`poll_*`, `listings_*`, `newsapi_*`, `finnhub_backfill_*`, `prune_raw_*`,
     `score_sentiment_minutes`, `news_universe_file`, `trends_*`, `fx_pairs`,
     `scheduler_health_file`, `tiingo_*`, `index_*`, `ipo_universe_since`,
     `ipo_prices_max_yahoo`, `fundamentals_rotation_days`, `earnings_calendar_days_ahead`,
@@ -182,7 +183,8 @@ Postgres major; `external volume "ibkr_trader_pgdata18" not found` means this PC
     dependency, no `_guard`-equivalent. The `archive` and `research` extras are the
     pattern to copy for adding one.
 - `src/ibkr_trader/web/` + `frontend/` — the local UI (`ibkr-trader ui`, `[ui]` extra):
-  backtest/model comparison, Questrade order recommendations, forward-shadow and IBKR paper
+  backtest/model comparison, the Questrade accounts (positions, cash, income, growth,
+  order recommendations), forward-shadow and IBKR paper
   decisions. `web/views.py` is DB-in/JSON-out and fastapi-free; `web/app.py` routes to it
   and serves the built `frontend/dist` (Vite + React, devkit's `[frontend]` tier, which
   vendors `frontend/src/worktreePort.ts`). Loopback only and foreground like the MLflow

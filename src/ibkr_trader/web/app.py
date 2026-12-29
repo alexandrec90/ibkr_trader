@@ -4,13 +4,14 @@ Needs the ``[ui]`` extra (fastapi + uvicorn). Started by ``ibkr-trader ui`` on 1
 and stopped with its terminal, like the MLflow viewer: nothing stays resident, which is
 the lesson of the Streamlit dashboard this replaces (TODO.md, 2026-07-19).
 
-Everything is a GET except ``POST /api/plan``, which redeems the Questrade token to build
-an advisory plan, and the Tasks page's ``POST /api/tasks/...``, which launches an entry of
-``tasks.CATALOG`` (the project's scripts and CLI commands) or stops one. Nothing here
-transmits an order to any broker: the catalog leaves the paper-trading loop out. Two guards
-keep another web page in the same browser from driving or reading it: the Host header must
-name the loopback (no DNS rebinding), and every POST must be ``application/json``, which a
-cross-origin page can only send after a CORS preflight this app never grants.
+Everything is a GET except ``POST /api/plan`` and ``POST /api/portfolio``, which read the
+Questrade accounts to build an advisory plan or list what they hold, and the Tasks page's
+``POST /api/tasks/...``, which launches an entry of ``tasks.CATALOG`` (the project's
+scripts and CLI commands) or stops one. Nothing here transmits an order to any broker: the
+catalog leaves the paper-trading loop out. Two guards keep another web page in the same
+browser from driving or reading it: the Host header must name the loopback (no DNS
+rebinding), and every POST must be ``application/json``, which a cross-origin page can only
+send after a CORS preflight this app never grants.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ibkr_trader.advisory.targets import strategy_choices
 from ibkr_trader.web import views
 from ibkr_trader.web.tasks import CATALOG, TASKS, TaskBusy, TaskError, TaskRun, TaskRunner
 
@@ -51,6 +53,14 @@ class PlanRequest(BaseModel):
     max_position: float = Field(0.20, ge=0.01, le=1.0)
     max_new: int = Field(3, ge=0)
     exits: bool = False
+    fx_hassle: float = Field(0.015, ge=0, le=0.5)
+
+
+def run_portfolio(path: Path) -> dict[str, Any]:
+    """Read every Questrade account and write what it holds to ``path``; returns it."""
+    from ibkr_trader.advisory.portfolio import refresh_portfolio
+
+    return refresh_portfolio(path)
 
 
 def run_plan(request: PlanRequest, csv_path: Path) -> dict[str, Any]:
@@ -67,6 +77,7 @@ def run_plan(request: PlanRequest, csv_path: Path) -> dict[str, Any]:
         max_position_pct=request.max_position,
         max_new_names=request.max_new,
         exits=request.exits,
+        fx_hassle_pct=request.fx_hassle,
     )
     result = make_plan(request.strategy, config, datetime.now(tz=UTC).date())
     write_csv(result.plans, csv_path)
@@ -97,6 +108,7 @@ class AppConfig:
     reports_dir: Path = Path("reports")
     static_dir: Path | None = FRONTEND_DIST
     plan_runner: Callable[[PlanRequest, Path], dict[str, Any]] = run_plan
+    portfolio_runner: Callable[[Path], dict[str, Any]] = run_portfolio
     today: Callable[[], date] = _utc_today
     allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS
     task_runner: TaskRunner | None = None  # None: a real one, logging to TASK_LOG_DIR
@@ -104,6 +116,10 @@ class AppConfig:
     @property
     def plan_csv(self) -> Path:
         return self.reports_dir / "questrade-plan.csv"
+
+    @property
+    def portfolio_json(self) -> Path:
+        return self.reports_dir / "questrade-portfolio.json"
 
     def read(self, fn: Callable[[Session], Any]) -> Any:
         """Run ``fn`` in one short session."""
@@ -153,16 +169,34 @@ def _page_routes(cfg: AppConfig) -> APIRouter:
 
 
 def _plan_routes(cfg: AppConfig) -> APIRouter:
-    """The Order recommendations page: the last plan, and the one action that builds one."""
+    """The Questrade page: the last plan and portfolio, and the actions that renew each."""
     router = APIRouter(prefix="/api")
+
+    def saved(path: Path) -> dict[str, Any] | None:
+        try:
+            return views.saved_answer(path)
+        except ValueError as exc:
+            raise HTTPException(500, str(exc)) from exc
 
     @router.get("/plan")
     def latest_plan() -> dict[str, Any]:
+        plan = saved(cfg.plan_csv.with_suffix(".json"))
+        return {"plan": plan, "strategies": cfg.read(strategy_choices)}
+
+    @router.get("/portfolio")
+    def latest_portfolio() -> dict[str, Any]:
+        return {"portfolio": saved(cfg.portfolio_json)}
+
+    @router.post("/portfolio")
+    async def new_portfolio(request: Request) -> dict[str, Any]:
+        from ibkr_trader.advisory.service import PlanError
+
+        await _json_body(request)
         try:
-            plan = views.latest_plan(cfg.plan_csv.with_suffix(".json"))
-        except ValueError as exc:
-            raise HTTPException(500, str(exc)) from exc
-        return {"plan": plan, "strategies": cfg.read(views.snapshot_strategies)}
+            read = await run_in_threadpool(cfg.portfolio_runner, cfg.portfolio_json)
+        except PlanError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"portfolio": read}
 
     @router.post("/plan")
     async def new_plan(request: Request) -> dict[str, Any]:

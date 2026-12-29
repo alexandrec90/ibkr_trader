@@ -521,6 +521,33 @@ def poll_index_membership() -> int:
     return count
 
 
+def poll_listings(settings: Settings) -> dict[str, int]:
+    """Start tracking liquid TSX and US stocks the database does not have yet.
+
+    At most ``listings_max_new`` a run, most traded first: each is one throttled Yahoo
+    request, and the first run finds well over a thousand. See ``ibkr_trader.listings``.
+    """
+    from ibkr_trader import listings
+
+    found = listings.find_new(min_traded_cad=settings.listings_min_traded_cad)
+    todo = found[: settings.listings_max_new]
+    today = datetime.now(UTC).date()
+    results, errors = _run_each(
+        todo, lambda listing: listings.track(listing, today), "could not start tracking %s"
+    )
+    _fail_if_every_item_failed(
+        "listings poll", len(todo), len(errors), errors[-1] if errors else None
+    )
+    summary = {
+        "added": len(results),
+        "added_tsx": sum(listing.symbol.endswith(".TO") for listing, _ in results),
+        "failed": len(errors),
+        "left": len(found) - len(todo),
+    }
+    logger.info("listings: %s", summary)
+    return summary
+
+
 def poll_ipo_calendar() -> int:
     """Upsert Finnhub's IPO calendar (a week back to 90 days out) -- one request."""
     from data_lake.ingestion.market.finnhub_ipo import FinnhubIpoCalendarConnector
@@ -1058,6 +1085,13 @@ def _register_market_data_jobs(register: Callable[..., None], settings: Settings
         "index_prices",
         lambda: poll_index_prices(settings),
         seconds=settings.poll_index_prices_minutes * 60,
+    )
+    register(
+        "listings_poll",
+        "listings",
+        lambda: poll_listings(settings),
+        seconds=settings.poll_listings_hours * 3600,
+        start_now=True,  # a run picks up where the last one stopped, so an extra one helps
     )
 
 

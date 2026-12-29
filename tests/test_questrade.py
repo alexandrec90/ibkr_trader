@@ -7,11 +7,12 @@ test of the real transport stubs ``urlopen``.
 import io
 import urllib.error
 import urllib.parse
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 
 from ibkr_trader.advisory import questrade as qt
+from ibkr_trader.advisory.planner import PlanConfig
 
 AUTH = {
     "access_token": "access-1",
@@ -168,6 +169,10 @@ def test_urllib_get_errors_name_the_path_but_never_the_query(monkeypatch):
         qt.urllib_get(f"{qt.LOGIN_URL}?refresh_token=secret", {})
     assert "HTTP 403 from /oauth2/token: no" == str(caught.value)
 
+    with pytest.raises(qt.QuestradeError) as caught:
+        qt.urllib_get("https://api.test/v1/accounts/12345282/activities", {})
+    assert "HTTP 403 from /v1/accounts/...282/activities: no" == str(caught.value)
+
 
 def test_urllib_get_wraps_unreachable_hosts(monkeypatch):
     def down(request, timeout):
@@ -216,9 +221,67 @@ def test_balances_split_per_currency_and_combined():
     client, _ = _client(
         {"balances": {"perCurrencyBalances": [row], "combinedBalances": [{**row, "cash": None}]}}
     )
-    per_currency, combined = qt.balances(client, "123")
-    assert per_currency["CAD"] == qt.QtBalance("CAD", 10.5, 9.0, 100.0)
-    assert combined["CAD"].cash == 0.0
+    money = qt.balances(client, "123")
+    assert isinstance(money, qt.QtBalances)
+    assert money.per_currency["CAD"] == qt.QtBalance("CAD", 10.5, 9.0, 100.0)
+    assert money.combined["CAD"].cash == 0.0
+    assert money.day_open == {}  # not sent: unknown, never zero
+
+
+def test_activities_are_read_in_windows_the_api_accepts_without_overlap():
+    line = {
+        "transactionDate": "2026-09-14T00:00:00.000000-04:00",
+        "type": "Dividends",
+        "action": "DIV",
+        "symbol": "MSFT",
+        "description": "MICROSOFT CORP CASH DIV",
+        "currency": "USD",
+        "netAmount": 9.8,
+    }
+    client, transport = _client({"activities": {"activities": [line]}})
+
+    lines = qt.activities(client, "123", first=date(2026, 10, 10), last=date(2026, 11, 20))
+
+    assert lines[0] == qt.QtActivity(
+        "2026-09-14", "Dividends", "DIV", "MSFT", "MICROSOFT CORP CASH DIV", "USD", 9.8
+    )
+    windows = [
+        urllib.parse.parse_qs(urllib.parse.urlsplit(url).query) for url, _ in transport.calls
+    ]
+    assert [(w["startTime"][0], w["endTime"][0]) for w in windows] == [
+        # Whole New York days, on both sides of the clock change.
+        ("2026-10-10T00:00:00-04:00", "2026-11-07T23:59:59-05:00"),
+        ("2026-11-08T00:00:00-05:00", "2026-11-20T23:59:59-05:00"),
+    ]
+
+
+def test_activities_ask_again_after_a_server_timeout():
+    answers: list[object] = [qt.QuestradeError("HTTP 504 from x"), {"activities": []}]
+    waited: list[float] = []
+
+    def transport(url, headers):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    client = qt.QuestradeClient("https://a/", "t", transport=transport, sleep=waited.append)
+    day = date(2026, 9, 1)
+    assert qt.activities(client, "123", first=day, last=day) == []
+    assert qt.TIMEOUT_WAIT_SECONDS in waited
+
+    answers[:] = [qt.QuestradeError("HTTP 504 from x")] * (qt.TIMEOUT_RETRIES + 1)
+    with pytest.raises(qt.QuestradeError, match="504"):
+        qt.activities(client, "123", first=day, last=day)
+    answers[:] = [qt.QuestradeError("HTTP 400 from x")]
+    with pytest.raises(qt.QuestradeError, match="400"):
+        qt.activities(client, "123", first=day, last=day)
+
+
+def test_activities_before_walks_back_until_the_account_is_quiet():
+    client, transport = _client({"activities": {"activities": []}})
+    assert qt.activities_before(client, "123", date(2026, 9, 1)) == []
+    assert len(transport.calls) == qt.QUIET_WINDOWS
 
 
 def test_positions_skip_closed_lines():
@@ -241,7 +304,7 @@ def test_positions_skip_closed_lines():
     assert qt.positions(client, "123") == [qt.QtPosition("XEQT.TO", 1, 10.0, 30.0, 300.0)]
 
 
-def test_open_orders_look_back_a_month_not_just_today():
+def test_open_orders_look_back_past_the_longest_standing_order():
     order = {
         "symbol": "AAPL",
         "symbolId": 8049,
@@ -249,16 +312,20 @@ def test_open_orders_look_back_a_month_not_just_today():
         "openQuantity": 5,
         "limitPrice": 100.0,
     }
-    client, transport = _client({"orders": {"orders": [order, {**order, "limitPrice": None}]}})
+    dated = {**order, "limitPrice": None, "id": 77, "orderType": "Market", "gtdDate": "2026-11-02T"}
+    client, transport = _client({"orders": {"orders": [order, dated]}})
     now = datetime(2026, 10, 18, 15, tzinfo=UTC)
 
     orders = qt.open_orders(client, "123", now=now)
 
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(transport.calls[0][0]).query)
     assert query["stateFilter"] == ["Open"]
-    assert query["startTime"] == ["2026-09-18T15:00:00+00:00"]
+    assert query["startTime"] == ["2026-07-20T15:00:00+00:00"]
+    assert PlanConfig().standing_days < qt.OPEN_ORDER_LOOKBACK_DAYS
     assert orders[0] == qt.QtOpenOrder("AAPL", 8049, "Buy", 5.0, 100.0)
     assert orders[1].limit_price is None
+    assert (orders[1].order_id, orders[1].order_type) == (77, "Market")
+    assert orders[1].good_until == "2026-11-02"
 
 
 def test_symbol_by_name_keeps_only_an_exact_match_and_survives_a_refusal():

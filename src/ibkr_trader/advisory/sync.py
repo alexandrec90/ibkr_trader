@@ -1,12 +1,19 @@
 """Build the planner's inputs from the live Questrade accounts and a strategy's targets."""
 
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime
 
 from ibkr_trader.accounts import AccountType
 from ibkr_trader.advisory import questrade as qt
-from ibkr_trader.advisory.planner import AccountState, Holding, Target
-from ibkr_trader.advisory.targets import StrategyTargets, TargetWeight, questrade_candidates
+from ibkr_trader.advisory.planner import AccountState, Holding, OpenOrder, Target
+from ibkr_trader.advisory.targets import (
+    StrategyTargets,
+    TargetWeight,
+    questrade_candidates,
+    stored_symbol,
+)
+from ibkr_trader.signals.portfolio import BROAD_ETF_SYMBOLS
 
 #: Questrade's account-type enumeration -> the tax profile the planner applies. Spousal
 #: and locked-in RRSPs share their parent plan's US-withholding treatment; anything else
@@ -44,7 +51,7 @@ def _currency(symbol: str, meta: dict[int, qt.QtSymbol], symbol_id: int) -> str:
 def account_state(
     client: qt.QuestradeClient, account: qt.QtAccount, *, now: datetime | None = None
 ) -> AccountState:
-    per_currency, combined = qt.balances(client, account.number)
+    money = qt.balances(client, account.number)
     held = qt.positions(client, account.number)
     working = qt.open_orders(client, account.number, now=now)
     meta = qt.symbols_by_id(
@@ -53,29 +60,68 @@ def account_state(
     pending_buys: dict[str, float] = defaultdict(float)
     committed: dict[str, float] = defaultdict(float)
     for order in working:
-        if order.side.startswith("Buy") and order.limit_price:
-            value = order.open_quantity * order.limit_price
+        if order.side.startswith("Buy"):
+            # A market or stop order names no limit: the last close stands in for it.
+            known = meta.get(order.symbol_id)
+            price = order.limit_price or (known.prev_close if known else None) or 0.0
+            value = order.open_quantity * price
             pending_buys[order.symbol] += value
             committed[_currency(order.symbol, meta, order.symbol_id)] += value
-    usdcad = usdcad_from(combined) or 1.0
-    cad = combined.get("CAD")
+    usdcad = usdcad_from(money.combined) or 1.0
+    cad = money.combined.get("CAD")
+    kind = account_kind(account.type)
     return AccountState(
         number=account.number,
-        kind=account_kind(account.type),
+        kind=kind,
         label=account.type,
         equity_cad=cad.total_equity if cad else 0.0,
         usdcad=usdcad,
         available={
             ccy: max(0.0, min(b.cash - committed[ccy], b.buying_power))
-            for ccy, b in per_currency.items()
+            for ccy, b in money.per_currency.items()
         },
         holdings=tuple(
-            Holding(p.symbol, _currency(p.symbol, meta, p.symbol_id), p.quantity, p.price)
+            Holding(
+                p.symbol,
+                _currency(p.symbol, meta, p.symbol_id),
+                p.quantity,
+                p.price,
+                broad_etf=stored_symbol(p.symbol) in BROAD_ETF_SYMBOLS,
+            )
             for p in held
         ),
         pending_buys=dict(pending_buys),
         pending_sells=frozenset(o.symbol for o in working if o.side.startswith("Sell")),
+        open_orders=tuple(
+            OpenOrder(
+                symbol=o.symbol,
+                side=o.side,
+                quantity=o.open_quantity,
+                currency=_currency(o.symbol, meta, o.symbol_id),
+                limit_price=o.limit_price,
+                order_id=o.order_id,
+                good_until=o.good_until,
+            )
+            for o in working
+        ),
+        # A margin account's buying power is a loan limit, so it says nothing about orders.
+        reserved={}
+        if kind is AccountType.NONREG
+        else {
+            ccy: max(0.0, b.cash - committed[ccy] - b.buying_power)
+            for ccy, b in money.per_currency.items()
+        },
     )
+
+
+def with_volatility(
+    state: AccountState, volatility: dict[tuple[str, str], float]
+) -> AccountState:
+    """``state`` with each holding's daily volatility, keyed ``(symbol, currency)``."""
+    holdings = tuple(
+        replace(h, daily_vol=volatility.get((h.symbol, h.currency))) for h in state.holdings
+    )
+    return replace(state, holdings=holdings)
 
 
 def account_states(client: qt.QuestradeClient) -> list[AccountState]:
