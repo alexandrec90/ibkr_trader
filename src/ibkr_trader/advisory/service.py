@@ -60,7 +60,10 @@ def connect(env_file: Path = ENV_FILE) -> "QuestradeClient":
     host = get_settings().questrade_host.strip()
     if host:
         try:
-            return QuestradeClient.on(obtain(host, env_file))
+            client = QuestradeClient.on(obtain(host, env_file))
+            if not client.live():
+                client = QuestradeClient.on(obtain(host, env_file, refused=client.access_token))
+            return client
         except (QuestradeError, OSError) as exc:
             raise PlanError(str(exc)) from exc
     store = EnvTokenStore(env_file)

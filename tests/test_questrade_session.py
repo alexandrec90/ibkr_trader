@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -70,7 +71,8 @@ def laptop(tmp_path):
 def to_host(argv, stdin):
     """SSH, answered by the real host side."""
     assert argv[-2] == HOST and argv[-1].endswith("questrade-task.py session")
-    return 0, f"[questrade] ibkr-trader\n{session.answer(stdin.strip())}\n", ""
+    offered, refused = stdin.splitlines()
+    return 0, f"[questrade] ibkr-trader\n{session.answer(offered, refused)}\n", ""
 
 
 def down(argv, stdin):
@@ -98,6 +100,15 @@ def test_a_session_about_to_end_is_replaced(host, questrade):
 
     session.host_session()
 
+    assert questrade.spent == ["tok-1", "tok-1-next"]
+
+
+def test_a_session_questrade_cancelled_is_replaced_once(host, laptop, questrade):
+    """Every PC holding the cancelled one asks, and only the first ask is a new login."""
+    dead = session.obtain(HOST, laptop, to_host).access_token
+    first = session.obtain(HOST, laptop, to_host, refused=dead)
+    second = session.obtain(HOST, laptop, to_host, refused=dead)
+    assert first == second and first.access_token != dead
     assert questrade.spent == ["tok-1", "tok-1-next"]
 
 
@@ -199,7 +210,7 @@ def test_the_offered_token_is_never_on_the_command_line():
     with pytest.raises(session.HostUnreachable):
         session.ask_host(HOST, "pasted", run)
     argv, stdin = seen[0]
-    assert stdin == "pasted\n" and "pasted" not in " ".join(argv)
+    assert stdin == "pasted\n\n" and "pasted" not in " ".join(argv)
 
 
 @pytest.mark.parametrize("server", ["http://api05.iq.questrade.com/", "https://evil.test/"])
@@ -210,22 +221,38 @@ def test_a_server_that_is_not_questrades_is_refused(server):
         session.ask_host(HOST, "", lambda argv, stdin: (0, line, ""))
 
 
-def test_ssh_is_given_files_and_never_pipes_for_its_output(monkeypatch):
-    """Windows' ssh, started inside an SSH login, never returned with a pipe there."""
-    real, seen = session.subprocess.run, []
-
-    def run(argv, **kwargs):
-        seen.append(kwargs)
-        return real(argv, **kwargs)
-
-    monkeypatch.setattr(session.subprocess, "run", run)
+def test_ssh_passes_the_offer_and_gives_back_both_streams(monkeypatch):
+    monkeypatch.setattr(session, "ssh_program", lambda: sys.executable)
     code = "import sys; print(sys.stdin.read().strip()); print('why', file=sys.stderr); exit(4)"
 
-    exit_code, out, err = session._ssh([sys.executable, "-c", code], "offered\n")
+    exit_code, out, err = session._ssh(["ssh", "-c", code], "offered\n")
 
     assert (exit_code, out.strip(), err.strip()) == (4, "offered", "why")
-    assert "capture_output" not in seen[0]
-    assert session.subprocess.PIPE not in (seen[0]["stdout"], seen[0]["stderr"])
+
+
+@pytest.mark.parametrize(
+    ("system", "remote", "installed", "gits"),
+    [
+        ("nt", "100.1.1.1 1 2 22", True, True),
+        ("nt", "", True, False),  # from the PC's own desktop
+        ("nt", "100.1.1.1 1 2 22", False, False),
+        ("posix", "100.1.1.1 1 2 22", True, False),
+    ],
+)
+def test_gits_ssh_is_used_only_from_inside_an_ssh_login(
+    tmp_path, monkeypatch, system, remote, installed, gits
+):
+    """Windows' ssh never returned there, so every PC the check reached over SSH hung."""
+    git_ssh = tmp_path / "Git" / "usr" / "bin" / "ssh.exe"
+    if installed:
+        git_ssh.parent.mkdir(parents=True)
+        git_ssh.touch()
+    monkeypatch.setattr(session, "os", SimpleNamespace(name=system, environ=os.environ))
+    monkeypatch.setenv("SSH_CONNECTION", remote)
+    monkeypatch.setattr(
+        session.shutil, "which", lambda _: str(tmp_path / "Git" / "cmd" / "git.exe")
+    )
+    assert session.ssh_program() == (str(git_ssh) if gits else "ssh")
 
 
 # --- the seams -----------------------------------------------------------------------------
@@ -242,8 +269,22 @@ def _shared(monkeypatch):
 def test_a_plan_connects_on_the_shared_session(_shared, laptop, monkeypatch):
     shared = qt.Session(SERVER, "access-9", 1.0)
     monkeypatch.setattr(session, "obtain", lambda host, env: shared)
+    monkeypatch.setattr(qt.QuestradeClient, "live", lambda self: True)
     client = service.connect(laptop)
     assert (client.api_server, client.access_token) == (SERVER, "access-9")
+
+
+def test_a_plan_replaces_a_session_questrade_refuses(_shared, laptop, monkeypatch):
+    asked = []
+
+    def obtain(host, env, refused=""):
+        asked.append(refused)
+        return qt.Session(SERVER, f"access-{len(asked)}", 1.0)
+
+    monkeypatch.setattr(session, "obtain", obtain)
+    monkeypatch.setattr(qt.QuestradeClient, "live", lambda self: False)
+    assert service.connect(laptop).access_token == "access-2"
+    assert asked == ["", "access-1"]
 
 
 def test_a_plan_says_why_there_is_no_session(_shared, laptop, monkeypatch):
@@ -265,7 +306,7 @@ def test_the_session_command_reads_the_offer_and_prints_one_json_line(host, ques
 
 def test_the_session_command_answers_a_blank_offer(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
-    monkeypatch.setattr(session, "answer", lambda offered: f"offered {offered!r}")
+    monkeypatch.setattr(session, "answer", lambda offered, refused: f"offered {offered!r}")
     commands.questrade_session()
     assert capsys.readouterr().out == "offered ''\n"
 
