@@ -8,7 +8,9 @@ token a login gives, which works anywhere for half an hour.
 
 - The host keeps the last session in ``SESSION_FILE`` and hands it out again until
   ``MIN_LEFT_SECONDS`` before it expires, behind a lock, so two PCs asking at once cannot
-  both spend the token.
+  both spend the token. Any other login on the owner's account can cancel it sooner, so
+  each PC tries its session (`QuestradeClient.live`) and sends back one Questrade refuses,
+  which the host then replaces.
 - A token expires after 7 days unused. ``scripts/health.py`` asks for a session on the host
   every half hour, which renews it.
 - A token pasted into any PC's ``.env`` is sent along with the request. The host uses it
@@ -21,9 +23,9 @@ An access token crosses SSH and is printed by the host's command. Nothing logs e
 import contextlib
 import json
 import os
+import shutil
 import socket
 import subprocess
-import tempfile
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator
@@ -94,14 +96,19 @@ def _keep(path: Path, session: Session) -> None:
     os.replace(part, path)
 
 
-def host_session(offered: str = "", home: Path | None = None) -> tuple[Session, bool]:
-    """On the host: a session with time left on it, and whether ``offered`` was spent."""
+def host_session(
+    offered: str = "", refused: str = "", home: Path | None = None
+) -> tuple[Session, bool]:
+    """On the host: a session with time left on it, and whether ``offered`` was spent.
+
+    ``refused`` is an access token Questrade no longer takes: the kept session is handed
+    out unless it is that one, which another PC may have had replaced already."""
     home = home or Path.home()
     path = home / SESSION_FILE
     store = EnvTokenStore(home / CHECKOUT / ".env")
     with _locked(path.with_name(path.name + ".lock")):
         cached = _cached(path, time.time())
-        if cached:
+        if cached and cached.access_token != refused:
             return cached, False
         own = store.load() or ""
         error = QuestradeError(f"{TOKEN_KEY} is not set on any PC; {TOKEN_HELP}")
@@ -116,36 +123,42 @@ def host_session(offered: str = "", home: Path | None = None) -> tuple[Session, 
         raise error
 
 
-def answer(offered: str) -> str:
+def answer(offered: str, refused: str = "") -> str:
     """The one line the host prints for the PC that asked."""
     try:
-        session, spent = host_session(offered)
+        session, spent = host_session(offered, refused)
     except (QuestradeError, OSError) as exc:
         return json.dumps({"error": str(exc)})
     return json.dumps({"session": vars(session), "spent": spent})
 
 
-def _ssh(argv: list[str], stdin: str) -> tuple[int, str, str]:
-    """Run ``argv`` with its output in unnamed temporary files, gone once closed.
+def ssh_program() -> str:
+    """The ssh to ask with: Git's when this was itself started over SSH, else the PATH's.
 
-    Never pipes: Windows' own ssh, started from inside an SSH login, never returns when its
-    output is a pipe (2026-12-28), and ``checks/questrade_every_pc.py`` starts it that way.
-    """
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        done = subprocess.run(
-            argv,
-            input=stdin.encode(),
-            stdout=out,
-            stderr=err,
-            timeout=ASK_TIMEOUT_SECONDS,
-            check=False,
-            creationflags=NO_WINDOW,
-        )
-        said = []
-        for stream in (out, err):
-            stream.seek(0)
-            said.append(stream.read().decode("utf-8", errors="replace"))
-    return done.returncode, said[0], said[1]
+    Windows' own ssh, started from inside an SSH login, never returns from a command that
+    takes a few seconds, whatever its input and output are; Git's does (2026-12-28).
+    ``checks/questrade_every_pc.py`` starts every PC's check that way."""
+    if os.name == "nt" and os.environ.get("SSH_CONNECTION"):
+        for folder in Path(shutil.which("git") or "").parents:
+            git_ssh = folder / "usr" / "bin" / "ssh.exe"
+            if git_ssh.is_file():
+                return str(git_ssh)
+    return "ssh"
+
+
+def _ssh(argv: list[str], stdin: str) -> tuple[int, str, str]:
+    done = subprocess.run(
+        [ssh_program(), *argv[1:]],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=ASK_TIMEOUT_SECONDS,
+        check=False,
+        creationflags=NO_WINDOW,
+    )
+    return done.returncode, done.stdout, done.stderr
 
 
 def _parse(line: str) -> tuple[Session, bool]:
@@ -161,13 +174,15 @@ def _parse(line: str) -> tuple[Session, bool]:
     return session, bool(said["spent"])
 
 
-def ask_host(host: str, offered: str, run: Runner = _ssh) -> tuple[Session, bool]:
-    """``host_session`` on ``host``, over SSH. The offered token goes by stdin, where no
-    process list shows it."""
+def ask_host(
+    host: str, offered: str, run: Runner = _ssh, refused: str = ""
+) -> tuple[Session, bool]:
+    """``host_session`` on ``host``, over SSH. Both tokens go by stdin, a line each, where
+    no process list shows them."""
     command = f"python {CHECKOUT}/scripts/questrade-task.py session"
     argv = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host, command]
     try:
-        code, out, err = run(argv, offered + "\n")
+        code, out, err = run(argv, f"{offered}\n{refused}\n")
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise HostUnreachable(f"{host} did not answer ({type(exc).__name__})") from None
     lines = out.strip().splitlines()
@@ -178,15 +193,15 @@ def ask_host(host: str, offered: str, run: Runner = _ssh) -> tuple[Session, bool
         raise HostUnreachable(f"{host} did not answer (exit {code}: {why})") from None
 
 
-def obtain(host: str, env_file: Path, run: Runner = _ssh) -> Session:
+def obtain(host: str, env_file: Path, run: Runner = _ssh, refused: str = "") -> Session:
     """A session for this PC, from ``host``; from this PC's own token when ``host`` is out
     of reach and there is one."""
     store = EnvTokenStore(env_file)
     own = store.load() or ""
     if is_host(host):
-        return host_session(own)[0]
+        return host_session(own, refused)[0]
     try:
-        session, spent = ask_host(host, own, run)
+        session, spent = ask_host(host, own, run, refused)
     except HostUnreachable as exc:
         if not own:
             raise QuestradeError(f"{exc}; it holds the Questrade login") from None

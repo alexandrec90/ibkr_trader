@@ -57,12 +57,14 @@ def questrade_check() -> None:
 def questrade_session() -> None:
     """Answer another PC over SSH: one JSON line holding a session, or why there is none.
 
-    Its stdin is that PC's own token, or a blank line. The answer is a credential."""
+    Its stdin is two lines, either blank: that PC's own token, and an access token
+    Questrade refused. The answer is a credential."""
     import sys
 
     from ibkr_trader.advisory.session import answer
 
-    typer.echo(answer(sys.stdin.readline().strip()))
+    offered, refused = sys.stdin.readline().strip(), sys.stdin.readline().strip()
+    typer.echo(answer(offered, refused))
 
 
 @questrade_app.command("plan")

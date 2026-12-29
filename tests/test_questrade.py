@@ -128,6 +128,15 @@ def test_connect_refuses_before_spending_the_token_when_env_is_not_writable(tmp_
     assert transport.calls == []
 
 
+def test_live_tells_a_cancelled_token_from_questrade_being_away():
+    assert _client({"v1/time": {"time": "now"}})[0].live()
+    cancelled = qt.QuestradeError('HTTP 401 from /v1/time: {"code":1017}')
+    assert not _client({"v1/time": cancelled})[0].live()
+    away = qt.QuestradeError("HTTP 503 from /v1/time: ")
+    with pytest.raises(qt.QuestradeError, match="503"):
+        _client({"v1/time": away})[0].live()
+
+
 # --- the transport ---------------------------------------------------------------------
 
 

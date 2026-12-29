@@ -173,6 +173,16 @@ class QuestradeClient:
             expires_at=time.time() + float(auth.get("expires_in") or 0),
         )
 
+    def live(self) -> bool:
+        """Whether Questrade still takes this access token: another login can cancel it."""
+        try:
+            self.get("time")
+        except QuestradeError as exc:
+            if str(exc).startswith("HTTP 401"):
+                return False
+            raise
+        return True
+
     def get(self, path: str, params: dict[str, str] | None = None) -> dict:
         wait = self._last_call + MIN_INTERVAL_SECONDS - self.clock()
         if wait > 0:

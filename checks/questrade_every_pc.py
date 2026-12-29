@@ -25,7 +25,7 @@ NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def run(argv: list[str]) -> tuple[int, str]:
     """Its output goes to a file, never a pipe: a child that outlives the time limit would
-    hold a pipe open, and Windows' ssh hangs on one inside an SSH login."""
+    hold a pipe open past it."""
     with tempfile.TemporaryFile() as out:
         try:
             done = subprocess.run(  # noqa: S603 - fixed arguments
