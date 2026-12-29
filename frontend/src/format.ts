@@ -21,6 +21,13 @@ export function money(value: number | null | undefined, currency = 'CAD', digits
   return `${currency} ${num(value, digits)}`
 }
 
+/** A change in CAD, its sign first: "+CAD 1,200", "-CAD 300". */
+export function signedMoney(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return DASH
+  const sign = value > 0 ? '+' : value < 0 ? '-' : ''
+  return `${sign}${money(Math.abs(value))}`
+}
+
 /** `{CAD: 4200, USD: 0}` as "CAD 4,200.00", skipping empty currencies like the terminal. */
 export function cash(amounts: Record<string, number>): string {
   const shown = Object.entries(amounts)

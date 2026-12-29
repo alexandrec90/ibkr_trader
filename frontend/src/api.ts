@@ -130,6 +130,97 @@ export interface Ticket {
   notional: number
   good_until: string
   note: string
+  /** Waits far from the market; absent from plans saved before it existed. */
+  standing?: boolean
+}
+
+/** An order already working at Questrade, and what the plan would do with it. */
+export interface OpenOrder {
+  side: string
+  symbol: string
+  quantity: number
+  limit_price: number | null
+  currency: string
+  good_until: string | null
+  cancel: boolean
+  reason: string
+}
+
+/** `free`: untaxed withdrawal; `taxed`: withdrawal is income; `locked`: until retirement. */
+export type Access = 'free' | 'taxed' | 'locked'
+
+export interface Position {
+  symbol: string
+  currency: string
+  quantity: number
+  price: number
+  average_entry: number
+  market_value: number
+  value_cad: number
+  weight: number | null
+  open_pnl_cad: number
+  open_pnl_pct: number | null
+  day_pnl_cad: number
+  dividend_yield: number
+  annual_dividend_cad: number
+}
+
+export interface PortfolioAccount {
+  account: string
+  kind: string
+  access: Access
+  equity_cad: number
+  day_change_cad: number | null
+  open_pnl_cad: number
+  cash: Record<string, number>
+  cash_cad: number
+  income_monthly_cad: number
+  position_count: number
+  positions: Position[]
+  open_orders: number
+}
+
+export interface IncomeMonth {
+  month: string
+  dividends: number
+  interest: number
+  lending: number
+  fees: number
+  total: number
+}
+
+/** Shape mirrors `advisory/portfolio.py`'s `build_portfolio`. */
+export interface Portfolio {
+  generated_at: string
+  usdcad: number | null
+  totals: {
+    equity_cad: number
+    cash_cad: number
+    day_change_cad: number
+    open_pnl_cad: number
+    /** Deposits less withdrawals since the first statement line. */
+    put_in_cad: number
+    /** Worth now beyond `put_in_cad`: profits, dividends and sold positions included. */
+    growth_cad: number
+    growth_pct: number | null
+    growth_monthly_cad: number | null
+    growth_since: string | null
+    /** False when the statement lines do not add up to the cash in the accounts. */
+    growth_checked: boolean
+  }
+  accounts: PortfolioAccount[]
+  income: {
+    months: IncomeMonth[]
+    last_12_cad: number
+    monthly_cad: number
+    projected_dividends_cad: number
+  }
+  history: { day: string; equity_cad: number; growth_cad: number }[]
+}
+
+export interface StrategyChoice {
+  name: string
+  warning: string | null
 }
 
 export interface AccountPlan {
@@ -139,6 +230,7 @@ export interface AccountPlan {
   available: Record<string, number>
   holdings: number
   orders: Ticket[]
+  open_orders?: OpenOrder[]
   notes: string[]
   cash_left: Record<string, number>
 }
@@ -160,6 +252,8 @@ export interface PlanOptions {
   max_position: number
   max_new: number
   exits: boolean
+  /** The owner's own price on one currency conversion, as a fraction. */
+  fx_hassle: number
 }
 
 export interface ReportFile {
@@ -237,6 +331,10 @@ export function startTask(taskId: string, params: Record<string, string>): Promi
 
 export function cancelTask(runId: number): Promise<TaskRun> {
   return fetchJson(`/api/tasks/runs/${runId}/cancel`, { ...JSON_POST, body: '{}' })
+}
+
+export function refreshPortfolio(): Promise<{ portfolio: Portfolio }> {
+  return fetchJson('/api/portfolio', { ...JSON_POST, body: '{}' })
 }
 
 export function postPlan(options: PlanOptions): Promise<{ plan: Plan }> {

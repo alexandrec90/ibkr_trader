@@ -2,7 +2,9 @@ import { Component, lazy, type ReactNode, Suspense, useEffect, useState } from '
 
 // One chunk per page, so the chart library loads with the pages that draw charts.
 const ModelsPage = lazy(() => import('./pages/ModelsPage.tsx').then((m) => ({ default: m.ModelsPage })))
-const OrdersPage = lazy(() => import('./pages/OrdersPage.tsx').then((m) => ({ default: m.OrdersPage })))
+const QuestradePage = lazy(() =>
+  import('./pages/QuestradePage.tsx').then((m) => ({ default: m.QuestradePage })),
+)
 const PaperPage = lazy(() => import('./pages/PaperPage.tsx').then((m) => ({ default: m.PaperPage })))
 const ReportsPage = lazy(() =>
   import('./pages/ReportsPage.tsx').then((m) => ({ default: m.ReportsPage })),
@@ -11,7 +13,7 @@ const TasksPage = lazy(() => import('./pages/TasksPage.tsx').then((m) => ({ defa
 
 export const TABS = [
   { id: 'models', label: 'Models', Page: ModelsPage },
-  { id: 'orders', label: 'Order recommendations', Page: OrdersPage },
+  { id: 'questrade', label: 'Questrade', Page: QuestradePage },
   { id: 'paper', label: 'Paper trading', Page: PaperPage },
   { id: 'reports', label: 'Reports', Page: ReportsPage },
   { id: 'tasks', label: 'Tasks', Page: TasksPage },
@@ -21,7 +23,8 @@ type TabId = (typeof TABS)[number]['id']
 
 /** `#/paper` -> "paper" (a `?query` after it is the page's own); unknown is the first tab. */
 export function tabFromHash(hash: string): TabId {
-  const id = hash.replace(/^#\/?/, '').split('?')[0]
+  const asked = hash.replace(/^#\/?/, '').split('?')[0]
+  const id = asked === 'orders' ? 'questrade' : asked // the tab's name before 2026-12-29
   return TABS.find((t) => t.id === id)?.id ?? TABS[0].id
 }
 

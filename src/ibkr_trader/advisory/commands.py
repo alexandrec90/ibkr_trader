@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, NoReturn
 
 import typer
 
-from ibkr_trader.advisory.service import ENV_FILE, PlanError
+from ibkr_trader.advisory.service import ENV_FILE, PlanError, connect
 
 if TYPE_CHECKING:
     from ibkr_trader.advisory.questrade import QuestradeClient
@@ -20,6 +20,7 @@ questrade_app = typer.Typer(
 )
 
 DEFAULT_CSV = "reports/questrade-plan.csv"
+DEFAULT_PORTFOLIO = "reports/questrade-portfolio.json"
 
 
 def _fail(message: str) -> NoReturn:
@@ -28,8 +29,6 @@ def _fail(message: str) -> NoReturn:
 
 
 def _connect() -> "QuestradeClient":
-    from ibkr_trader.advisory.service import connect
-
     try:
         return connect(ENV_FILE)
     except PlanError as exc:
@@ -51,6 +50,27 @@ def questrade_check() -> None:
     for state in states:
         typer.echo(account_line(state))
     typer.echo(f"{len(states)} active account(s)")
+
+
+@questrade_app.command("portfolio")
+def questrade_portfolio(
+    json_path: str = typer.Option(DEFAULT_PORTFOLIO, "--json", help="where the data is written"),
+) -> None:
+    """Record every account's positions, cash, growth and income: the Questrade page's data."""
+    from ibkr_trader.advisory.portfolio import refresh_portfolio
+
+    try:
+        payload = refresh_portfolio(Path(json_path), lambda: connect(ENV_FILE))
+    except PlanError as exc:
+        _fail(str(exc))
+    totals, income = payload["totals"], payload["income"]
+    typer.echo(
+        f"equity CAD {totals['equity_cad']:,.0f}, today {totals['day_change_cad']:+,.0f}, "
+        f"open profit {totals['open_pnl_cad']:+,.0f}, "
+        f"total growth {totals['growth_cad']:+,.0f}; "
+        f"income {income['monthly_cad']:,.0f} a month over the last 12"
+    )
+    typer.echo(f"{len(payload['accounts'])} account(s) written to {json_path}")
 
 
 @questrade_app.command("session", hidden=True)
@@ -82,6 +102,12 @@ def questrade_plan(
     exits: bool = typer.Option(
         False, "--exits", help="also sell holdings that are outside the strategy"
     ),
+    fx_hassle: float = typer.Option(
+        0.015,
+        min=0,
+        max=0.5,
+        help="your own price on converting currency, per conversion, on top of Questrade's 1.5%",
+    ),
     csv_path: str = typer.Option(DEFAULT_CSV, "--csv", help="where the order tickets are written"),
 ) -> None:
     """Recommend laddered limit orders for every Questrade account. Advisory only.
@@ -94,7 +120,11 @@ def questrade_plan(
     from ibkr_trader.advisory.service import make_plan
 
     config = PlanConfig(
-        min_order_cad=min_order, max_position_pct=max_position, max_new_names=max_new, exits=exits
+        min_order_cad=min_order,
+        max_position_pct=max_position,
+        max_new_names=max_new,
+        exits=exits,
+        fx_hassle_pct=fx_hassle,
     )
     try:
         result = make_plan(strategy, config, datetime.now(tz=UTC).date())

@@ -1,0 +1,50 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`).
+
+request = """
+"I'd like to extend the scope of "order recommendations". Please rename the tab to Questrade.
+I'd like it to tell me my positions, cash balances, growth, etc. I recently lost my job and
+need to rebalance my budget around what questrade earns me. Also, most order recommendations
+are for canadian stocks and expect me to convert my USD balance. That's not free and should be
+penalized in the model. [...] If possible, it should also compare against active orders - don't
+recommend an order that was already made. It could recommend cancelling an existing one though.
+Format of recommendations seems inconsistent across orders. I see "buy" chips for margin
+accounts. None for others. Also, no sell recommendations - is that normal? It could recommend
+exit/entry positions that it thinks are favorable, even if they're never fulfilled."
+"""
+symptom = "The plan of 2026-12-24 gave the TFSA and RRSP, which hold USD cash, no order at all: 15 lines each saying to convert currency for a Canadian ETF. No account got a sell. Nothing showed positions, growth or income."
+asked = "2026-12-29"
+# The PC that holds the Questrade login and the database the plan reads.
+on = "DESKTOP-B9FC8VP"
+run = ['"{python}" "{checkout}\checks\questrade_page.py" "{deployed}" "{work}"']
+
+# Accounts holding at least CAD 5,000 of USD cash that got no buy in USD.
+[measure.usd_accounts_without_a_usd_buy]
+max = 0
+
+# Lines telling the owner to convert currency, in the account that has the most of them.
+[measure.most_convert_lines_in_one_account]
+max = 1
+
+# Buys in a currency the account does not hold enough of to pay for them.
+[measure.buys_needing_a_conversion]
+max = 0
+
+# Sell recommendations over every account; the accounts hold some 50 positions.
+[measure.sells]
+min = 1
+
+# Buys in a name that already has a working buy order at Questrade.
+[measure.buys_already_ordered]
+max = 0
+
+# Accounts whose positions, cash or equity the page's data leaves out.
+[measure.accounts_incomplete]
+max = 0
+
+# Months of income (dividends, interest, lending) the page's data covers.
+[measure.income_months]
+min = 12
+
+# Tabs named "Questrade" in the page's source.
+[measure.questrade_tabs]
+min = 1

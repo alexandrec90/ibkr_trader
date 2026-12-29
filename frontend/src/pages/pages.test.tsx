@@ -1,11 +1,12 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { Plan, TaskCatalog, TaskRun } from '../api.ts'
+import type { Plan, Portfolio, TaskCatalog, TaskRun } from '../api.ts'
 import { App, PageBoundary, tabFromHash } from '../App.tsx'
+import { planRows } from '../components/PlanCards.tsx'
 import { ModelsPage } from './ModelsPage.tsx'
-import { OrdersPage } from './OrdersPage.tsx'
 import { PaperPage } from './PaperPage.tsx'
+import { QuestradePage } from './QuestradePage.tsx'
 import { TasksPage, taskFromHash } from './TasksPage.tsx'
 
 /** Answer each URL prefix with a body (or a `[status, detail]` failure). */
@@ -73,7 +74,8 @@ const PLAN: Plan = {
 describe('tabFromHash', () => {
   it('routes known tabs and falls back to the first', () => {
     expect(tabFromHash('#/paper')).toBe('paper')
-    expect(tabFromHash('#orders')).toBe('orders')
+    expect(tabFromHash('#/questrade')).toBe('questrade')
+    expect(tabFromHash('#orders')).toBe('questrade') // a bookmark from before the rename
     expect(tabFromHash('#/nope')).toBe('models')
     expect(tabFromHash('')).toBe('models')
   })
@@ -181,24 +183,204 @@ describe('TasksPage', () => {
   })
 })
 
-describe('OrdersPage', () => {
-  it('shows the latest plan with its warnings, tickets and masked accounts', async () => {
-    mockApi({ '/api/plan': { plan: PLAN, strategies: ['core'] } })
-    render(<OrdersPage />)
+const CORE = { name: 'core', warning: null }
+const YARDSTICK = { name: 'equal_weight', warning: 'a yardstick, not a view' }
 
-    expect(await screen.findByText(PLAN.title)).toBeTruthy()
+const account = (name: string, kind: string) => ({
+  account: name,
+  kind,
+  access: 'free' as const,
+  equity_cad: 20_000,
+  day_change_cad: -50,
+  open_pnl_cad: 1_400,
+  cash: { USD: 1_000 },
+  cash_cad: 1_400,
+  income_monthly_cad: 50,
+  position_count: 1,
+  positions: [
+    {
+      symbol: 'MSFT',
+      currency: 'USD',
+      quantity: 10,
+      price: 500,
+      average_entry: 400,
+      market_value: 5_000,
+      value_cad: 7_000,
+      weight: 0.35,
+      open_pnl_cad: 1_400,
+      open_pnl_pct: 0.25,
+      day_pnl_cad: 28,
+      dividend_yield: 0.84,
+      annual_dividend_cad: 59,
+    },
+  ],
+  open_orders: 0,
+})
+
+/** A portfolio read `ageMinutes` ago. */
+function portfolio(ageMinutes = 0): Portfolio {
+  return {
+    generated_at: new Date(Date.now() - ageMinutes * 60_000).toISOString(),
+    usdcad: 1.4,
+    totals: {
+      equity_cad: 40_000,
+      cash_cad: 2_800,
+      day_change_cad: -100,
+      open_pnl_cad: 2_800,
+      put_in_cad: 25_000,
+      growth_cad: 15_000,
+      growth_pct: 0.6,
+      growth_monthly_cad: 250,
+      growth_since: '2020-03-18',
+      growth_checked: true,
+    },
+    accounts: [
+      account('TFSA ...282', 'tfsa'),
+      { ...account('RRSP ...111', 'rrsp'), access: 'taxed' },
+    ],
+    income: {
+      months: [
+        { month: '2026-11', dividends: 100, interest: 0, lending: 0, fees: 0, total: 100 },
+      ],
+      last_12_cad: 1_200,
+      monthly_cad: 100,
+      projected_dividends_cad: 600,
+    },
+    history: [{ day: '2026-12-29', equity_cad: 40_000, growth_cad: 0 }],
+  }
+}
+
+describe('planRows', () => {
+  it('lists cancels, sells, buys and standing orders, and no order already made', () => {
+    const plan = PLAN.accounts[0]!
+    const ticket = plan.orders[0]!
+    const open = {
+      side: 'Buy',
+      symbol: 'NVDA',
+      quantity: 1,
+      limit_price: 90,
+      currency: 'USD',
+      good_until: null,
+      reason: 'not in the strategy',
+    }
+    const rows = planRows({
+      ...plan,
+      orders: [
+        { ...ticket, symbol: 'EFA', standing: true },
+        ticket,
+        { ...ticket, side: 'Sell', symbol: 'META' },
+      ],
+      open_orders: [
+        { ...open, symbol: 'SPY', cancel: false },
+        { ...open, cancel: true },
+      ],
+    })
+    expect(rows.map((r) => `${r.action} ${r.symbol}`)).toEqual([
+      'Cancel NVDA',
+      'Sell META',
+      'Buy XIC.TO',
+      'Buy EFA',
+    ])
+  })
+})
+
+describe('QuestradePage', () => {
+  it('shows every account in one format, planned or not', async () => {
+    const calls = mockApi({
+      '/api/portfolio': { portfolio: portfolio() },
+      '/api/plan': { plan: PLAN, strategies: [CORE] },
+    })
+    render(<QuestradePage />)
+
+    expect(await screen.findByText('CAD 40,000')).toBeTruthy()
+    expect(await screen.findByText('Buy')).toBeTruthy()
+    expect(screen.getAllByRole('heading', { name: 'Recommendations' })).toHaveLength(2)
+    expect(screen.getByText(/Not in the last plan/)).toBeTruthy()
+    expect(screen.getAllByText('MSFT')).toHaveLength(2)
+    expect(screen.getByText(/lists no open order in any account/)).toBeTruthy()
+    expect(calls.some((c) => c.init?.method === 'POST')).toBe(false) // fresh: not read again
+  })
+
+  it('totals growth and every account at the top', async () => {
+    const read = portfolio()
+    mockApi({
+      '/api/portfolio': {
+        portfolio: { ...read, totals: { ...read.totals, growth_checked: false } },
+      },
+      '/api/plan': { plan: null, strategies: [CORE] },
+    })
+    render(<QuestradePage />)
+    expect(await screen.findByText('+CAD 15,000')).toBeTruthy()
+    expect(screen.getByText('+60% on CAD 25,000 put in')).toBeTruthy()
+    expect(screen.getByText('average since 2020-03')).toBeTruthy()
+    const total = screen.getByRole('cell', { name: 'Total' }).closest('tr')!
+    expect([...total.cells].map((c) => c.textContent)).toEqual([
+      'Total',
+      '40,000',
+      '2,800',
+      '-100',
+      '2,800',
+      '100',
+    ])
+    expect(screen.getByText(/total growth may be wrong/)).toBeTruthy()
+  })
+
+  it('reads the accounts again, once, when the saved figures are old', async () => {
+    const calls = mockApi({
+      '/api/portfolio': { portfolio: portfolio(24 * 60) },
+      'POST /api/portfolio': ['fail', 400, 'Questrade refused the login'],
+      '/api/plan': { plan: null, strategies: [CORE] },
+    })
+    render(<QuestradePage />)
+    expect(await screen.findByText('Questrade refused the login')).toBeTruthy()
+    expect(screen.getByText('CAD 40,000')).toBeTruthy() // the old figures stay up
+    expect(calls.filter((c) => c.init?.method === 'POST')).toHaveLength(1)
+  })
+
+  it('works out the gap between the need and the income', async () => {
+    mockApi({
+      '/api/portfolio': { portfolio: portfolio() },
+      '/api/plan': { plan: null, strategies: [CORE] },
+    })
+    render(<QuestradePage />)
+    const need = await screen.findByLabelText('I need per month (CAD)')
+    fireEvent.change(need, { target: { value: '800' } })
+    expect(await screen.findByText(/leaves CAD 700 a month to find.*covers 2 month/)).toBeTruthy()
+  })
+
+  it('does not carry a yardstick over from the last plan', async () => {
+    mockApi({
+      '/api/portfolio': { portfolio: portfolio() },
+      '/api/plan': { plan: { ...PLAN, strategy: 'equal_weight' }, strategies: [CORE, YARDSTICK] },
+    })
+    render(<QuestradePage />)
+    const select = (await screen.findByLabelText('Strategy')) as HTMLSelectElement
+    expect(select.value).toBe('core')
+    fireEvent.change(select, { target: { value: 'equal_weight' } })
+    expect(screen.getByText('a yardstick, not a view')).toBeTruthy()
+  })
+
+  it('shows the latest plan with its warnings, tickets and masked accounts', async () => {
+    mockApi({
+      '/api/portfolio': { portfolio: portfolio() },
+      '/api/plan': { plan: PLAN, strategies: [CORE] },
+    })
+    render(<QuestradePage />)
+
+    expect(await screen.findByText(/Last plan: core, from its 2026-10-01 book/)).toBeTruthy()
     expect(screen.getByText('the core snapshot is 50 days old')).toBeTruthy()
     expect(screen.getByText('XIC.TO')).toBeTruthy()
-    expect(screen.getByText(/TFSA \.\.\.282/)).toBeTruthy()
+    expect(screen.getByRole('heading', { name: /TFSA \.\.\.282/ })).toBeTruthy()
     expect(screen.getByText(/Advisory only/)).toBeTruthy()
   })
 
   it('posts the options as JSON and shows the reason a plan failed', async () => {
     const calls = mockApi({
-      '/api/plan': { plan: null, strategies: ['core', 'momentum'] },
+      '/api/portfolio': { portfolio: portfolio() },
+      '/api/plan': { plan: null, strategies: [CORE, YARDSTICK] },
       'POST /api/plan': ['fail', 400, 'QUESTRADE_TOKEN is not set'],
     })
-    render(<OrdersPage />)
+    render(<QuestradePage />)
     const button = await screen.findByRole('button', { name: 'Recommend orders' })
     // happy-dom does not turn a submit button's click into a form submission; a browser does.
     fireEvent.submit(button.closest('form')!)
@@ -206,12 +388,19 @@ describe('OrdersPage', () => {
     expect(await screen.findByText('QUESTRADE_TOKEN is not set')).toBeTruthy()
     const post = calls.find((c) => c.init?.method === 'POST')!
     expect(new Headers(post.init?.headers).get('Content-Type')).toBe('application/json')
-    expect(JSON.parse(String(post.init?.body))).toMatchObject({ strategy: 'core', max_new: 3 })
+    expect(JSON.parse(String(post.init?.body))).toMatchObject({
+      strategy: 'core',
+      max_new: 3,
+      fx_hassle: 0.015,
+    })
   })
 
   it('explains that a plan needs a forward snapshot first', async () => {
-    mockApi({ '/api/plan': { plan: null, strategies: [] } })
-    render(<OrdersPage />)
+    mockApi({
+      '/api/portfolio': { portfolio: portfolio() },
+      '/api/plan': { plan: null, strategies: [] },
+    })
+    render(<QuestradePage />)
     expect(await screen.findByText(/No strategy has a forward snapshot yet/)).toBeTruthy()
     const link = screen.getByRole('link', { name: 'Snapshot: Run Monthly' })
     expect(link.getAttribute('href')).toBe('#/tasks?task=snapshot-monthly')
@@ -308,7 +497,7 @@ describe('PageBoundary', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     render(
       <PageBoundary>
-        <Throws message="Failed to fetch dynamically imported module: /assets/OrdersPage-x.js" />
+        <Throws message="Failed to fetch dynamically imported module: /assets/QuestradePage-x.js" />
       </PageBoundary>,
     )
     expect(screen.getByText('The UI was rebuilt since this tab opened.')).toBeTruthy()

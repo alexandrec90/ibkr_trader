@@ -19,6 +19,7 @@ from ibkr_trader.backtest.engine import (
     _features_asof,
     _fx_to_cad,
     _load_series,
+    load_instrument_series,
 )
 from ibkr_trader.db.models import Instrument, PriceBar, StrategySnapshot
 from ibkr_trader.signals.eligibility import Candidate, screen
@@ -104,14 +105,15 @@ def assert_snapshot_date(asof: date, *, today: date | None = None) -> None:
         )
 
 
-def _all_bar_symbols(session: Session) -> list[str]:
+def _priced_instruments(session: Session) -> list[Instrument]:
+    """Every instrument with bars. Instruments, not symbols: ``T`` is two companies."""
     return list(
         session.scalars(
-            select(Instrument.symbol)
+            select(Instrument)
             .join(PriceBar, PriceBar.instrument_id == Instrument.id)
             .where(Instrument.sec_type != "CASH")
             .distinct()
-            .order_by(Instrument.symbol)
+            .order_by(Instrument.symbol, Instrument.id)
         )
     )
 
@@ -131,20 +133,20 @@ class DecisionInputs:
 
 
 def load_valid_universe(
-    session: Session, symbols: list[str], start: datetime, end: datetime
+    session: Session, instruments: list[Instrument], start: datetime, end: datetime
 ) -> tuple[dict[int, Series], dict[str, str]]:
-    """Load each symbol's series, setting aside the ones whose bars fail validation.
+    """Load each instrument's series, setting aside the ones whose bars fail validation.
 
     One malformed bar (a provider's partial or placeholder row) must not stop a decision
     over a thousand other names: the bad series is left out and reported, never repaired.
     """
     universe: dict[int, Series] = {}
     invalid: dict[str, str] = {}
-    for symbol in symbols:
+    for instrument in instruments:
         try:
-            series = _load_series(session, symbol, start, end)
+            series = load_instrument_series(session, instrument, start, end)
         except SchemaErrors as exc:
-            invalid[symbol] = "; ".join(format_schema_errors(exc)[:3])
+            invalid[instrument.symbol] = "; ".join(format_schema_errors(exc)[:3])
             continue
         if series is not None:
             universe[series.instrument_id] = series
@@ -175,14 +177,14 @@ def decision_inputs(
     latest_day = latest_ts.date()
     stale_days = (asof - latest_day).days
 
-    symbols = _all_bar_symbols(session)
+    instruments = _priced_instruments(session)
     start = (
         datetime(1900, 1, 1, tzinfo=UTC)
         if lookback_days is None
         else _midnight(asof - timedelta(days=lookback_days))
     )
     end = _midnight(asof) + timedelta(days=1) - timedelta(microseconds=1)
-    universe, invalid = load_valid_universe(session, symbols, start, end)
+    universe, invalid = load_valid_universe(session, instruments, start, end)
     if not universe:
         raise ValueError("no usable adjusted or trade daily bars found")
     fx = _load_series(session, "USDCAD", start, end)
@@ -359,7 +361,9 @@ def _snapshot_return(
         instrument = session.get(Instrument, iid)
         if instrument is None:
             return None
-        series = _load_series(session, instrument.symbol, snapshot.ts, _midnight(horizon_end))
+        series = load_instrument_series(
+            session, instrument, snapshot.ts, _midnight(horizon_end)
+        )
         if series is None:
             return None
         realized = _return_over_horizon(series, fx, snapshot.ts.date(), horizon_end)

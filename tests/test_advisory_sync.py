@@ -12,6 +12,7 @@ from ibkr_trader.advisory.sync import (
     account_states,
     resolve_targets,
     usdcad_from,
+    with_volatility,
 )
 from ibkr_trader.advisory.targets import StrategyTargets, TargetWeight
 
@@ -108,6 +109,11 @@ def test_account_state_nets_open_buys_out_of_cash_and_marks_pending_orders():
     assert state.available == {"CAD": 4_200.0, "USD": 100.0}  # 5,000 - 20 x 40 working
     assert state.pending_buys == {"XIC.TO": 800.0}
     assert state.pending_sells == frozenset({"RY.TO"})
+    assert [(o.symbol, o.side, o.limit_price) for o in state.open_orders] == [
+        ("XIC.TO", "Buy", 40.0),
+        ("RY.TO", "Sell", 160.0),
+    ]
+    assert {h.symbol: h.broad_etf for h in state.holdings} == {"XEQT.TO": True, "RY.TO": False}
     # XEQT's currency comes from its symbol record; RY's record is missing -> the suffix.
     assert {h.symbol: h.currency for h in state.holdings} == {"XEQT.TO": "CAD", "RY.TO": "CAD"}
 
@@ -126,6 +132,30 @@ def test_available_cash_never_exceeds_buying_power_or_goes_negative():
     state = account_state(_client(routes), qt.QtAccount("111", "TFSA"), now=NOW)
     assert state.available == {"CAD": 1_000.0, "USD": 0.0}
     assert state.equity_cad == 0.0 and state.usdcad == 1.0
+    assert state.reserved["CAD"] == 3_200.0  # 5,000 - 800 working - 1,000 spendable
+
+    margin = account_state(_client(routes), qt.QtAccount("111", "Margin"), now=NOW)
+    assert margin.reserved == {}  # a loan limit, not cash an order holds
+
+
+def test_a_market_buy_counts_as_spent_at_the_last_close():
+    """It names no limit, and used to count for nothing: the plan bought the same name again."""
+    order = {"symbol": "XIC.TO", "symbolId": 3, "side": "Buy", "openQuantity": 20}
+    symbol = {"symbol": "XIC.TO", "symbolId": 3, "currency": "CAD", "prevDayClosePrice": 41.0}
+    routes = {
+        **TFSA_ROUTES,
+        "accounts/111/orders": {"orders": [order]},
+        "symbols?ids=": {"symbols": [symbol]},
+    }
+    state = account_state(_client(routes), qt.QtAccount("111", "TFSA"), now=NOW)
+    assert state.pending_buys == {"XIC.TO": 820.0}
+    assert state.available["CAD"] == 4_180.0
+
+
+def test_with_volatility_fills_what_the_database_knows():
+    state = account_state(_client(TFSA_ROUTES), qt.QtAccount("111", "TFSA"), now=NOW)
+    known = with_volatility(state, {("RY.TO", "CAD"): 0.012})
+    assert {h.symbol: h.daily_vol for h in known.holdings} == {"XEQT.TO": None, "RY.TO": 0.012}
 
 
 def test_account_states_skip_inactive_accounts():

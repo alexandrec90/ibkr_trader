@@ -138,6 +138,49 @@ nav.tabs a[aria-current='page'] {
   color: var(--ink-2);
 }
 
+/* What to do with an order. The word carries the meaning; the color only helps find it. */
+.chip {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 1px 8px;
+  margin-right: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--axis);
+  color: var(--ink-2);
+}
+
+.chip.buy {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.chip.sell {
+  border-color: var(--critical);
+  color: var(--critical);
+}
+
+.chip.cancel {
+  border-color: transparent;
+  background: var(--warning-bg);
+  color: var(--warning-ink);
+}
+
+tr.total td {
+  font-weight: 600;
+  border-top: 2px solid var(--axis);
+}
+
+.card h3 {
+  font-size: 14px;
+  margin: 16px 0 4px;
+}
+
+summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
 main {
   max-width: 1280px;
   margin: 0 auto;

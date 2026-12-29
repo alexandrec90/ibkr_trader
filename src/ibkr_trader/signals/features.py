@@ -302,7 +302,7 @@ def build_daily_features(
     """
     # Runtime import: engine imports this module's core at module load; the wrapper borrowing
     # its Series loader the other way must stay function-level to avoid the cycle.
-    from ibkr_trader.backtest.engine import _load_series
+    from ibkr_trader.backtest.engine import _load_series, load_instrument_series
 
     if not instrument_ids or not dates:
         return 0
@@ -318,7 +318,7 @@ def build_daily_features(
         instrument = session.get(Instrument, instrument_id)
         if instrument is None:
             continue
-        series = _load_series(session, instrument.symbol, start, end)
+        series = load_instrument_series(session, instrument, start, end)
         if series is None:
             continue
         corporate = load_corporate_inputs(session, instrument_id)

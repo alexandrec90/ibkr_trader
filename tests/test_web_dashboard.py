@@ -47,6 +47,7 @@ PAGE_LOAD = (
     "/api/shadow",
     "/api/paper",
     "/api/plan",
+    "/api/portfolio",
     "/api/reports",
     "/api/tasks",
 )

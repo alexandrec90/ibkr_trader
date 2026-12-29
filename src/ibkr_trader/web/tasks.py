@@ -47,6 +47,7 @@ SCHEDULER_JOBS = (
     "prices",
     "index_membership",
     "index_prices",
+    "listings",
     "ipo_prices",
     "snapshot",
     "sentiment",
@@ -213,7 +214,7 @@ CATALOG: tuple[TaskSpec, ...] = (
         "Snapshot",
         "Snapshot: Run Monthly",
         "Postgres up, migrations, FMP + Yahoo price batches, ticker aggregation, then "
-        "`snapshot run --all`. Order recommendations plan from this.",
+        "`snapshot run --all`. The Questrade page plans from this.",
         _script("snapshot-monthly.py"),
         (
             Param(

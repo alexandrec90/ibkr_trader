@@ -15,12 +15,26 @@ Facts this module relies on, from Questrade's API documentation
 - Without a real-time data subscription a quote is a "snap quote", and once a per-market
   limit is spent the API returns delayed data; ``delay`` says which.
 
+Observed on the live API (2026-12-29), where the documentation could not be read:
+
+- ``activities`` refuses a window over 30 days ("Argument length exceeds imposed limit") and
+  selects whole days by trade date: windows cut mid-day repeated that day's lines, windows
+  of whole New York days never did, and then every line since an account opened added up to
+  its cash to the cent. It goes back to the first line (2017 here). Shares moved between two
+  of the owner's accounts are a withdrawal in one and a deposit in the other, sometimes both
+  with an amount of zero. Several requests at once get HTTP 504.
+- ``yield`` on a symbol is a percentage: MSFT's 0.98 quarterly dividend reads 0.84.
+- ``orders`` answered with an empty list for every account, state and window tried, even
+  round a day the activities show a trade. So "no open orders" may mean "none listed", and
+  whatever shows it to the owner must say that.
+
 Questrade's edge answers Python's default User-Agent with HTTP 403 before the request
 reaches the API (observed 2026-10-18), so every request sends a browser-like one.
 """
 
 import json
 import os
+import re
 import tempfile
 import time
 import urllib.error
@@ -28,16 +42,25 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as time_of_day
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 LOGIN_URL = "https://login.questrade.com/oauth2/token"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ibkr-trader"
 TOKEN_KEY = "QUESTRADE_TOKEN"
 MIN_INTERVAL_SECONDS = 0.1
 #: How far back open orders are read. The endpoint defaults to today only, which would
-#: miss a good-till order placed earlier in the week and plan the same buy twice.
-OPEN_ORDER_LOOKBACK_DAYS = 30
+#: miss a good-till order placed weeks ago and plan the same buy twice. The planner's own
+#: standing orders are good for 60 days, so this must stay longer than that.
+OPEN_ORDER_LOOKBACK_DAYS = 90
+#: Days in one ``activities`` request: under the API's 30, with room for a clock change.
+ACTIVITY_WINDOW_DAYS = 29
+QUIET_WINDOWS = 14
+NEW_YORK = ZoneInfo("America/New_York")
+TIMEOUT_RETRIES = 3
+TIMEOUT_WAIT_SECONDS = 3.0
 TOKEN_HELP = (
     "a Questrade token works once and expires 7 days after it was generated: in the API "
     "Centre open Personal applications, click 'New manual authorization', then 'Generate "
@@ -57,11 +80,12 @@ def urllib_get(url: str, headers: dict[str, str]) -> dict:
     """GET ``url`` and parse the JSON body; any failure becomes a ``QuestradeError``.
 
     The message names the path only: the login URL carries the refresh token in its query.
+    An account number in the path is masked, since the message reaches the page and the logs.
     """
     request = urllib.request.Request(
         url, headers={"User-Agent": USER_AGENT, "Accept": "application/json", **headers}
     )
-    path = urllib.parse.urlsplit(url).path
+    path = re.sub(r"(accounts/)\d+(\d{3})", r"\1...\2", urllib.parse.urlsplit(url).path)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.loads(response.read().decode())
@@ -215,6 +239,10 @@ class QtPosition:
     quantity: float
     price: float
     market_value: float
+    average_entry: float = 0.0
+    total_cost: float = 0.0
+    open_pnl: float = 0.0
+    day_pnl: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -224,6 +252,22 @@ class QtOpenOrder:
     side: str
     open_quantity: float
     limit_price: float | None
+    order_id: int | None = None
+    order_type: str = ""
+    good_until: str | None = None
+
+
+@dataclass(frozen=True)
+class QtActivity:
+    """One line of an account's statement; ``amount`` is signed, in ``currency``."""
+
+    day: str
+    type: str
+    action: str
+    symbol: str
+    description: str
+    currency: str
+    amount: float
 
 
 @dataclass(frozen=True)
@@ -236,6 +280,8 @@ class QtSymbol:
     prev_close: float | None
     #: ``(pivot, min_tick)`` pairs: ``min_tick`` applies from ``pivot`` upwards.
     min_ticks: tuple[tuple[float, float], ...] = ()
+    #: Forward dividend yield, in percent.
+    dividend_yield: float = 0.0
 
     def tick_for(self, price: float) -> float:
         applicable = [tick for pivot, tick in sorted(self.min_ticks) if price >= pivot]
@@ -266,8 +312,17 @@ def accounts(client: QuestradeClient) -> list[QtAccount]:
     ]
 
 
-def balances(client: QuestradeClient, number: str) -> tuple[dict, dict]:
-    """``(per_currency, combined)``, each ``{currency: QtBalance}``."""
+@dataclass(frozen=True)
+class QtBalances:
+    """An account's money, each field ``{currency: QtBalance}``; ``combined`` states the
+    whole account in either currency, and ``day_open`` is that at the start of the day."""
+
+    per_currency: dict[str, QtBalance]
+    combined: dict[str, QtBalance]
+    day_open: dict[str, QtBalance]
+
+
+def balances(client: QuestradeClient, number: str) -> QtBalances:
     body = client.get(f"accounts/{number}/balances")
 
     def parse(rows: list[dict]) -> dict[str, QtBalance]:
@@ -281,7 +336,69 @@ def balances(client: QuestradeClient, number: str) -> tuple[dict, dict]:
             for row in rows
         }
 
-    return parse(body.get("perCurrencyBalances", [])), parse(body.get("combinedBalances", []))
+    return QtBalances(
+        per_currency=parse(body.get("perCurrencyBalances", [])),
+        combined=parse(body.get("combinedBalances", [])),
+        day_open=parse(body.get("sodCombinedBalances", [])),
+    )
+
+
+def _activity_window(client: QuestradeClient, number: str, first: date, last: date) -> list[dict]:
+    """The raw rows of whole New York days, asked again when Questrade's server times out."""
+    params = {
+        "startTime": datetime.combine(first, time_of_day.min, tzinfo=NEW_YORK).isoformat(),
+        "endTime": datetime.combine(last, time_of_day(23, 59, 59), tzinfo=NEW_YORK).isoformat(),
+    }
+    for _ in range(TIMEOUT_RETRIES):
+        try:
+            return client.get(f"accounts/{number}/activities", params).get("activities", [])
+        except QuestradeError as exc:
+            if not str(exc).startswith("HTTP 504"):
+                raise
+            client.sleep(TIMEOUT_WAIT_SECONDS)
+    return client.get(f"accounts/{number}/activities", params).get("activities", [])
+
+
+def activities(
+    client: QuestradeClient, number: str, *, first: date, last: date
+) -> list[QtActivity]:
+    """Every statement line traded from ``first`` to ``last``, both included.
+
+    Read in windows of whole New York days: a window cut mid-day gets that day's lines in
+    both halves."""
+    out: list[QtActivity] = []
+    while first <= last:
+        upto = min(first + timedelta(days=ACTIVITY_WINDOW_DAYS - 1), last)
+        for row in _activity_window(client, number, first, upto):
+            out.append(
+                QtActivity(
+                    day=str(row.get("transactionDate") or row.get("tradeDate") or "")[:10],
+                    type=str(row.get("type", "")),
+                    action=str(row.get("action", "")).strip(),
+                    symbol=str(row.get("symbol") or ""),
+                    description=str(row.get("description") or ""),
+                    currency=str(row.get("currency", "")).upper(),
+                    amount=float(row.get("netAmount") or 0.0),
+                )
+            )
+        first = upto + timedelta(days=1)
+    return out
+
+
+def activities_before(client: QuestradeClient, number: str, last: date) -> list[QtActivity]:
+    """Every statement line up to ``last``, back to the account's first.
+
+    Nothing says when an account opened, so this walks back until ``QUIET_WINDOWS`` in a row
+    are empty: over a year without one dividend, trade or deposit."""
+    out: list[QtActivity] = []
+    quiet = 0
+    while quiet < QUIET_WINDOWS:
+        first = last - timedelta(days=ACTIVITY_WINDOW_DAYS - 1)
+        rows = activities(client, number, first=first, last=last)
+        out += rows
+        quiet = 0 if rows else quiet + 1
+        last = first - timedelta(days=1)
+    return out
 
 
 def positions(client: QuestradeClient, number: str) -> list[QtPosition]:
@@ -292,6 +409,10 @@ def positions(client: QuestradeClient, number: str) -> list[QtPosition]:
             quantity=float(row["openQuantity"]),
             price=float(row.get("currentPrice") or 0.0),
             market_value=float(row.get("currentMarketValue") or 0.0),
+            average_entry=float(row.get("averageEntryPrice") or 0.0),
+            total_cost=float(row.get("totalCost") or 0.0),
+            open_pnl=float(row.get("openPnl") or 0.0),
+            day_pnl=float(row.get("dayPnl") or 0.0),
         )
         for row in client.get(f"accounts/{number}/positions").get("positions", [])
         if float(row.get("openQuantity") or 0) > 0
@@ -314,6 +435,9 @@ def open_orders(
             side=str(row.get("side", "")),
             open_quantity=float(row.get("openQuantity") or 0.0),
             limit_price=_positive(row.get("limitPrice")),
+            order_id=int(row["id"]) if row.get("id") else None,
+            order_type=str(row.get("orderType") or ""),
+            good_until=str(row["gtdDate"])[:10] if row.get("gtdDate") else None,
         )
         for row in client.get(f"accounts/{number}/orders", params).get("orders", [])
     ]
@@ -330,6 +454,7 @@ def _parse_symbol(row: dict) -> QtSymbol:
         min_ticks=tuple(
             (float(tick["pivot"]), float(tick["minTick"])) for tick in row.get("minTicks") or []
         ),
+        dividend_yield=float(row.get("yield") or 0.0),
     )
 
 

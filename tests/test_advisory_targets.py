@@ -10,11 +10,16 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ibkr_trader.advisory.targets import (
+    BASELINES,
+    FIRST_CHOICE,
     StrategyTargets,
     TargetWeight,
     daily_volatility,
+    holding_volatility,
     latest_targets,
     questrade_candidates,
+    stored_symbol,
+    strategy_choices,
 )
 from ibkr_trader.db.models import Base, Instrument, PriceBar, StrategySnapshot
 
@@ -122,6 +127,36 @@ def test_latest_targets_drops_zero_weights(session: Session):
     targets = latest_targets(session, "core", today=TODAY)
     assert [w.symbol for w in targets.weights] == ["XIC"]
     assert targets.weights[0].broad_etf  # by symbol, even without asset_class
+
+
+def test_stored_symbol_undoes_questrades_spelling():
+    for symbol, currency in (("XEQT", "CAD"), ("BBD-B", "CAD"), ("AAPL", "USD"), ("BRK-B", "USD")):
+        assert stored_symbol(questrade_candidates(symbol, currency)[-1]) == symbol
+
+
+def test_holding_volatility_skips_what_has_no_bars_or_another_currency(session: Session):
+    bank = _instrument(session, "RY", "CAD")
+    _instrument(session, "XIC", "CAD")
+    _bars(session, bank, [100.0 + (i % 3) for i in range(80)])
+    names = {("RY.TO", "CAD"), ("XIC.TO", "CAD"), ("RY", "USD"), ("NOPE", "USD")}
+    found = holding_volatility(session, names, today=TODAY)
+    assert list(found) == [("RY.TO", "CAD")] and found[("RY.TO", "CAD")] > 0
+
+
+def test_strategy_choices_offer_the_diversified_book_first_and_yardsticks_last(session: Session):
+    """The owner's plans followed equal_weight, whose 15 names are Canadian by database order."""
+    xic = _instrument(session, "XIC", "CAD")
+    spy = _instrument(session, "SPY", "USD")
+    assert strategy_choices(session) == []
+    _snapshot(session, "equal_weight", TODAY, {xic.id: 1.0})
+    _snapshot(session, "core_satellite", TODAY - timedelta(days=30), {xic.id: 1.0})
+    _snapshot(session, "core_satellite", TODAY, {xic.id: 0.25, spy.id: 0.75})
+    _snapshot(session, "all_cash", TODAY, {})
+
+    choices = strategy_choices(session)
+
+    assert [c["name"] for c in choices] == [FIRST_CHOICE, "all_cash", "equal_weight"]
+    assert [c["warning"] for c in choices] == [None, None, BASELINES["equal_weight"]]
 
 
 def test_latest_targets_without_a_snapshot_says_how_to_make_one(session: Session):

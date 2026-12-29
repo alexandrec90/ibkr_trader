@@ -42,10 +42,11 @@ transmit an ineligible or over-budget order.
 needs fundamentals ingested first; until then the price + liquidity + history + curated-universe
 proxy carries the "nothing likely to default" intent. Populate `tickers.txt` accordingly.
 
-The practical new-listing gate is the static source list, not just the history screen. Review
-new public listings quarterly (and after a specifically noteworthy IPO): once daily market data
-and the basic instrument metadata are available, add the provider-formatted symbol to
-`tickers-yahoo.txt`, run `Ingest: Run Source` twice (Yahoo prices, then Yahoo fundamentals), then
+New names arrive by themselves: the `listings` job searches Canada and the US daily and tracks
+every common stock trading above `LISTINGS_MIN_TRADED_CAD` a day, by that one rule for both
+countries (`src/ibkr_trader/listings.py`). The strategies' backtests ran on S&P 500 members, not
+on this wider pool. The hand-kept list still feeds ETFs and the research universe. To add one by
+hand, put the provider-formatted symbol in `tickers-yahoo.txt`, run `Ingest: Run Source` twice (Yahoo prices, then Yahoo fundamentals), then
 run `uv run python scripts/aggregate-tickers.py`. Do not hand-edit the aggregate as the source of
 truth. A listing enters a strategy only after it also clears that run's `min_history_days` and
 the other eligibility rules. Private/pre-IPO companies such as SpaceX have no public daily bars

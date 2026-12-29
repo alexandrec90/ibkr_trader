@@ -225,13 +225,6 @@ def test_shadow_books_track_turnover_and_name_the_latest_holdings(session):
     ]
 
 
-def test_snapshot_strategies_are_distinct_and_sorted(session):
-    assert views.snapshot_strategies(session) == []
-    for day, strategy in enumerate(("momentum", "core", "momentum"), start=1):
-        _snapshot(session, strategy, date(2026, 9, day), {})
-    assert views.snapshot_strategies(session) == ["core", "momentum"]
-
-
 def test_a_snapshot_name_no_longer_in_the_database_is_still_shown(session):
     _snapshot(session, "core", date(2026, 9, 1), {999: 1.0})
     (book,) = views.shadow_books(session)
@@ -313,18 +306,18 @@ def test_paper_orders_carry_their_fill_totals(session):
 # --- files ----------------------------------------------------------------------------
 
 
-def test_latest_plan_is_none_before_any_plan(tmp_path):
-    assert views.latest_plan(tmp_path / "questrade-plan.json") is None
+def test_saved_answer_is_none_before_any_plan(tmp_path):
+    assert views.saved_answer(tmp_path / "questrade-plan.json") is None
 
 
-def test_latest_plan_round_trips_and_refuses_garbage(tmp_path):
+def test_saved_answer_round_trips_and_refuses_garbage(tmp_path):
     path = tmp_path / "questrade-plan.json"
     path.write_text(json.dumps({"strategy": "core"}))
-    assert views.latest_plan(path) == {"strategy": "core"}
+    assert views.saved_answer(path) == {"strategy": "core"}
 
     path.write_text("{not json")
-    with pytest.raises(ValueError, match="not a readable plan"):
-        views.latest_plan(path)
+    with pytest.raises(ValueError, match="is not readable"):
+        views.saved_answer(path)
 
 
 def test_report_files_lists_nested_html_only(tmp_path):

@@ -16,13 +16,27 @@ The rules, each one the owner asked for:
 - **Limit orders, laddered.** Each trade is split into rungs priced ``rung_sigmas`` daily
   standard deviations away from the reference price -- below it to buy, above it to sell
   -- so nothing assumes an instant fill at the market.
+- **Converting currency is a cost, not a detail.** A new name in a currency the account has
+  no cash in is ranked with its weight cut by ``conversion_drag``: the round trip (Questrade's
+  fee plus the owner's own ``fx_hassle_pct``, both ways) as a share of the year's growth it
+  has to earn first. It is never an order, only a note, and at most one note per account.
+- **Standing orders at a price worth having.** What the rebalance leaves alone still gets a
+  single order further from the market (``standing_sigmas`` monthly deviations): a sell of
+  part of each holding the strategy does not own, and buys of its next names from the cash
+  left over. They may well never fill.
+- **Orders already at Questrade count.** An open buy is money spent and shares held, an open
+  sell blocks another, and ``review_orders`` says which ones the plan would cancel.
 """
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 
 from ibkr_trader.accounts import AccountType, get_profile
+
+TRADING_DAYS_PER_MONTH = 21
+#: Cash held back below this, in its own currency, is rounding or a pending fee.
+RESERVED_WORTH_SAYING = 100.0
 
 
 @dataclass(frozen=True)
@@ -39,6 +53,29 @@ class PlanConfig:
     #: Sell holdings that are outside the strategy. Off by default: selling a core ETF the
     #: owner chose to fund a strategy's near-equivalent is exactly the churn to avoid.
     exits: bool = False
+    #: Questrade's fee on a CAD/USD conversion, inside the rate it gives (its transaction
+    #: fee page, read through a search on 2026-12-29).
+    fx_fee_pct: float = 0.015
+    #: The owner's own price, per conversion, on the bother of moving cash back and forth.
+    fx_hassle_pct: float = 0.015
+    #: What a year in the market is assumed to earn, only to weigh a conversion against.
+    assumed_growth_pct: float = 0.08
+    standing: bool = True
+    standing_sigmas: float = 1.5
+    standing_days: int = 60
+    #: How much of a holding outside the strategy one standing sell offers.
+    standing_exit_share: float = 1 / 3
+    #: An open order further than this many monthly deviations from the market is dead.
+    dead_order_sigmas: float = 3.0
+
+    @property
+    def conversion_round_trip(self) -> float:
+        return 2 * (self.fx_fee_pct + self.fx_hassle_pct)
+
+    @property
+    def conversion_drag(self) -> float:
+        """The share of a name's weight lost when buying it takes a conversion, 0 to 1."""
+        return min(1.0, self.conversion_round_trip / self.assumed_growth_pct)
 
 
 @dataclass(frozen=True)
@@ -47,10 +84,36 @@ class Holding:
     currency: str
     quantity: float
     price: float
+    broad_etf: bool = False
+    daily_vol: float | None = None
 
     @property
     def value(self) -> float:
         return self.quantity * self.price
+
+
+@dataclass(frozen=True)
+class OpenOrder:
+    """An order already working at Questrade."""
+
+    symbol: str
+    side: str
+    quantity: float
+    currency: str
+    limit_price: float | None = None
+    order_id: int | None = None
+    good_until: str | None = None
+
+    @property
+    def is_buy(self) -> bool:
+        return self.side.startswith("Buy")
+
+
+@dataclass(frozen=True)
+class OrderReview:
+    order: OpenOrder
+    cancel: bool
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -68,6 +131,9 @@ class AccountState:
     pending_buys: dict[str, float] = field(default_factory=dict)
     #: Symbols with an open sell order: never trimmed or exited a second time.
     pending_sells: frozenset[str] = frozenset()
+    open_orders: tuple[OpenOrder, ...] = ()
+    #: Cash per currency that Questrade holds back beyond the open orders it lists.
+    reserved: dict[str, float] = field(default_factory=dict)
 
     @property
     def masked(self) -> str:
@@ -118,6 +184,8 @@ class OrderTicket:
     currency: str
     good_until: date
     note: str
+    #: A standing order waits far from the market; any other rebalances toward the target.
+    standing: bool = False
 
     @property
     def notional(self) -> float:
@@ -130,6 +198,7 @@ class AccountPlan:
     orders: list[OrderTicket]
     notes: list[str]
     cash_left: dict[str, float]
+    reviews: list[OrderReview] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -214,18 +283,33 @@ def _fundable(state: AccountState, currency: str, config: PlanConfig) -> bool:
     return state.to_cad(state.available.get(currency, 0.0), currency) >= config.min_order_cad
 
 
-def _funding_order(state: AccountState, targets: list[Target]) -> list[Target]:
-    """Incumbents first, then heaviest; ties go to the account's preferred currency."""
+def ranking_weight(state: AccountState, target: Target, config: PlanConfig) -> float:
+    """``target``'s weight as this account sees it: cut when buying it takes a conversion."""
+    if target.symbol in state.owned() or _fundable(state, target.currency, config):
+        return target.weight
+    return target.weight * (1 - config.conversion_drag)
+
+
+def _funding_order(
+    state: AccountState, targets: list[Target], config: PlanConfig
+) -> list[Target]:
+    """Incumbents first, then heaviest once a needed conversion is charged; ties go to the
+    account's preferred currency."""
     owned = state.owned()
     return sorted(
         targets,
         key=lambda t: (
             t.symbol not in owned,
-            -t.weight,
+            -ranking_weight(state, t, config),
             _currency_rank(state.kind, t.currency),
             t.symbol,
         ),
     )
+
+
+def _max_names(state: AccountState, config: PlanConfig) -> int:
+    """How many names the account can hold at one minimum order each."""
+    return max(1, math.floor(state.equity_cad / max(config.min_order_cad, 1.0)))
 
 
 def _pick(
@@ -234,7 +318,7 @@ def _pick(
     """Walk the funding order: at most ``equity / min_order`` names and ``max_new_names``
     new ones; a new name with no cash in its currency is set aside, not counted."""
     owned = state.owned()
-    max_names = max(1, math.floor(state.equity_cad / config.min_order_cad))
+    max_names = _max_names(state, config)
     picked: list[Target] = []
     unfunded: list[Target] = []
     new_count = 0
@@ -250,20 +334,31 @@ def _pick(
     return picked, unfunded
 
 
+def _concentration(state: AccountState, targets: list[Target], config: PlanConfig) -> float:
+    """What each weight grows by when only the book's heaviest names fit the account."""
+    heaviest = sorted((t.weight for t in targets), reverse=True)
+    fits = sum(heaviest[: _max_names(state, config)])
+    return sum(heaviest) / fits if fits > 0 else 1.0
+
+
 def select_targets(
     state: AccountState, targets: list[Target], config: PlanConfig
 ) -> tuple[list[tuple[Target, float]], list[Target]]:
-    """``(picked, unfunded)``: the names this account aims for, in funding order with weights
-    re-spread over them, and the new names it has no cash in their currency to open.
+    """``(picked, unfunded)``: the names this account aims for, in funding order with their
+    weights, and the new names it has no cash in their currency to open.
 
     An unfundable name does not take one of the run's ``max_new_names`` slots, so a TFSA
     holding only USD opens its next USD name instead of wasting a slot on a CAD one.
+
+    Weights are re-spread only when the account is too small to hold the whole book. A name
+    that merely waits for a later run, or for cash in its currency, keeps its share: handing
+    it to the three names opened today would put 20% of a large account in each of them.
     """
     targets = [t for t in targets if t.weight > 0]
-    picked, unfunded = _pick(state, _funding_order(state, targets), config)
+    picked, unfunded = _pick(state, _funding_order(state, targets, config), config)
     if not picked:
         return [], unfunded
-    scale = sum(t.weight for t in targets) / sum(t.weight for t in picked)
+    scale = _concentration(state, targets, config)
     weights = cap_weights(
         {t.symbol: t.weight * scale for t in picked},
         {t.symbol for t in picked if not t.broad_etf},
@@ -358,13 +453,53 @@ def _plan_sell(
 ) -> list[OrderTicket]:
     if quantity <= 0 or not run.big_enough(quantity * holding.price, holding.currency):
         return []
+    vol = (target.daily_vol if target else None) or holding.daily_vol
     pricing = Pricing(
-        holding.price,
-        (target.daily_vol if target else None) or run.config.default_daily_vol,
-        target.tick if target else 0.01,
+        holding.price, vol or run.config.default_daily_vol, target.tick if target else 0.01
     )
     rungs = ladder("Sell", quantity, pricing, run.min_rung(holding.currency), run.config)
     return _tickets(run, "Sell", holding.symbol, holding.currency, rungs, why)
+
+
+def monthly_volatility(daily_vol: float | None, config: PlanConfig) -> float:
+    return (daily_vol or config.default_daily_vol) * math.sqrt(TRADING_DAYS_PER_MONTH)
+
+
+def _standing_ticket(
+    run: _Run, side: str, name: Holding | Target, quantity: int, why: str
+) -> OrderTicket:
+    """One order ``standing_sigmas`` monthly deviations from the market, good for weeks."""
+    move = run.config.standing_sigmas * monthly_volatility(name.daily_vol, run.config)
+    # A buy divides, so a volatile name's price can never reach zero.
+    price = name.price / (1 + move) if side == "Buy" else name.price * (1 + move)
+    tick = name.tick if isinstance(name, Target) else 0.01
+    limit = round_to_tick(price, tick, side)
+    return OrderTicket(
+        account=run.state.masked,
+        side=side,
+        symbol=name.symbol,
+        quantity=quantity,
+        limit_price=limit,
+        currency=name.currency,
+        good_until=run.good_until + timedelta(days=run.config.standing_days - run.config.good_days),
+        note=f"{why} · {limit / name.price - 1:+.0%} from the market, may never fill",
+        standing=True,
+    )
+
+
+def _standing_exit(run: _Run, holding: Holding) -> list[OrderTicket]:
+    """Offer part of a holding the strategy does not own, at a price worth selling at."""
+    minimum = run.state.from_cad(run.config.min_order_cad, holding.currency)
+    if holding.price <= 0:
+        return []
+    quantity = max(
+        math.floor(holding.quantity * run.config.standing_exit_share),
+        math.ceil(minimum / holding.price),
+    )
+    if quantity > holding.quantity:
+        return []
+    why = f"standing exit: {quantity / holding.quantity:.0%} of a holding outside the strategy"
+    return [_standing_ticket(run, "Sell", holding, quantity, why)]
 
 
 def _weight(state: AccountState, holding: Holding) -> float:
@@ -376,25 +511,30 @@ def _outside_note(state: AccountState, outside: list[Holding]) -> str:
     ranked = sorted(outside, key=lambda h: -_weight(state, h))
     total = sum(_weight(state, h) for h in outside)
     names = ", ".join(f"{h.symbol} {_weight(state, h):.0%}" for h in ranked)
-    return f"{len(outside)} holding(s) outside the strategy ({total:.0%}), left alone: {names}"
+    return f"{len(outside)} holding(s) outside the strategy ({total:.0%}): {names}"
 
 
 def _plan_holding(
     run: _Run, holding: Holding, target: Target | None
 ) -> tuple[list[OrderTicket], str | None]:
-    """Trim (or, with ``exits``, sell) one holding; ``target`` None means outside the strategy."""
+    """Trim one holding past its cap; otherwise, when ``target`` is None (outside the
+    strategy), sell it with ``exits`` or offer part of it in a standing order."""
     state, config = run.state, run.config
     weight = _weight(state, holding)
     if holding.symbol in state.pending_sells:
         return [], f"{holding.symbol}: open sell order already working; left alone"
-    if target is None:
+    if target is None and config.exits:
         return _plan_sell(run, holding, math.floor(holding.quantity), None, "exit"), None
+    broad = holding.broad_etf or (target is not None and target.broad_etf)
     cap = config.max_position_pct
-    if target.broad_etf or weight <= cap + config.trim_band:
-        return [], None
-    excess = state.from_cad((weight - cap) * state.equity_cad, holding.currency)
-    qty = math.floor(excess / holding.price)
-    return _plan_sell(run, holding, qty, target, f"trim to {cap:.0%}"), None
+    if not broad and weight > cap + config.trim_band:
+        excess = state.from_cad((weight - cap) * state.equity_cad, holding.currency)
+        qty = math.floor(excess / holding.price)
+        why = f"trim from {weight:.0%} to {cap:.0%}"
+        return _plan_sell(run, holding, qty, target, why), None
+    if target is None and config.standing and not broad:
+        return _standing_exit(run, holding), None
+    return [], None
 
 
 def plan_account(
@@ -408,6 +548,12 @@ def plan_account(
         return plan
     _plan_sells(run, targets, plan)
     _plan_buys(run, targets, plan)
+    held_back = [f"{c} {v:,.0f}" for c, v in state.reserved.items() if v >= RESERVED_WORTH_SAYING]
+    if held_back:
+        plan.notes.append(
+            f"Questrade holds back {' and '.join(held_back)} it lists no open order for: check "
+            "its Orders page before entering a buy again"
+        )
     if any(o.side == "Sell" for o in plan.orders):
         plan.notes.append("sale proceeds are not reused here; re-run once sells have filled")
     return plan
@@ -419,14 +565,13 @@ def _add(plan: AccountPlan, orders: list[OrderTicket], note: str | None) -> None
 
 
 def _plan_sells(run: _Run, targets: list[Target], plan: AccountPlan) -> None:
-    """Trims, plus exits when asked; holdings outside the strategy otherwise get one note."""
+    """Trims, exits and standing sells, biggest holding first."""
     by_symbol = {t.symbol: t for t in targets}
     outside = [h for h in run.state.holdings if h.symbol not in by_symbol]
     if outside and not run.config.exits:
         plan.notes.append(_outside_note(run.state, outside))
-    for holding in run.state.holdings:
-        if run.config.exits or holding not in outside:
-            _add(plan, *_plan_holding(run, holding, by_symbol.get(holding.symbol)))
+    for holding in sorted(run.state.holdings, key=lambda h: -_weight(run.state, h)):
+        _add(plan, *_plan_holding(run, holding, by_symbol.get(holding.symbol)))
 
 
 def _plan_buys(run: _Run, targets: list[Target], plan: AccountPlan) -> None:
@@ -435,11 +580,57 @@ def _plan_buys(run: _Run, targets: list[Target], plan: AccountPlan) -> None:
     for target, weight in picked:
         budget = budgets.get(target.symbol, 0.0)
         _add(plan, *_plan_buy(run, target, weight, budget, plan.cash_left))
-    plan.notes.extend(
-        f"{t.symbol} ({t.weight:.0%} of the strategy) not opened: no {t.currency} cash; "
-        f"convert currency to fund it"
-        for t in unfunded
-    )
+    if run.config.standing:
+        _standing_entries(run, targets, {t.symbol for t, _ in picked}, plan)
+    if unfunded:
+        plan.notes.append(_conversion_note(run, picked, unfunded))
+
+
+def _standing_entries(
+    run: _Run, targets: list[Target], picked: set[str], plan: AccountPlan
+) -> None:
+    """The strategy's next names, bid for well under the market with the cash left over."""
+    state, config = run.state, run.config
+    room = min(config.max_new_names, _max_names(state, config) - len(picked))
+    scale = _concentration(state, targets, config)
+    for target in _funding_order(state, targets, config):
+        if room <= 0:
+            return
+        if target.symbol in picked or target.symbol in state.owned() or target.weight <= 0:
+            continue
+        weight = target.weight * scale
+        if not target.broad_etf:
+            weight = min(weight, config.max_position_pct)
+        cash = plan.cash_left.get(target.currency, 0.0)
+        ticket = _standing_ticket(
+            run, "Buy", target, 1, f"standing entry toward {weight:.0%}"
+        )
+        quantity = math.floor(min(cash, _desired(state, target, weight)) / ticket.limit_price)
+        ticket = replace(ticket, quantity=quantity)
+        if run.big_enough(ticket.notional, target.currency):
+            plan.orders.append(ticket)
+            plan.cash_left[target.currency] = cash - ticket.notional
+            room -= 1
+
+
+def _conversion_note(
+    run: _Run, picked: list[tuple[Target, float]], unfunded: list[Target]
+) -> str:
+    """One line for every name that would take a conversion, however many there are."""
+    state, config = run.state, run.config
+    trip = f"{config.conversion_round_trip:.1%} there and back"
+    new = [t.weight for t, _ in picked if t.symbol not in state.owned()]
+    worth = [t for t in unfunded if new and ranking_weight(state, t, config) > min(new)]
+    if worth:
+        cost = config.conversion_round_trip / 2
+        names = ", ".join(
+            f"{t.symbol} (CAD {t.weight * state.equity_cad:,.0f} costs "
+            f"CAD {t.weight * state.equity_cad * cost:,.0f} each way)"
+            for t in worth
+        )
+        return f"ranks high enough to convert for, even at {trip}: {names}"
+    names = ", ".join(t.symbol for t in unfunded)
+    return f"skipped, not worth converting currency for at {trip}: {names}"
 
 
 def plan_all(

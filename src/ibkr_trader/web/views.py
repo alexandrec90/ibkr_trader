@@ -282,23 +282,14 @@ def paper_orders(session: Session, *, limit: int = 200) -> dict[str, Any]:
     return {"orders": orders}
 
 
-def snapshot_strategies(session: Session) -> list[str]:
-    """Strategies with at least one forward snapshot: the ones a Questrade plan can follow."""
-    return list(
-        session.scalars(
-            select(StrategySnapshot.strategy).distinct().order_by(StrategySnapshot.strategy)
-        )
-    )
-
-
-def latest_plan(path: Path) -> dict[str, Any] | None:
-    """The last Questrade plan written by the CLI or the UI, or None if there is none."""
+def saved_answer(path: Path) -> dict[str, Any] | None:
+    """The last Questrade plan or portfolio written by the CLI or the UI, or None."""
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except json.JSONDecodeError as exc:
-        raise ValueError(f"{path} is not a readable plan: {exc}") from exc
+        raise ValueError(f"{path} is not readable: {exc}") from exc
 
 
 def report_files(reports_dir: Path) -> list[dict[str, Any]]:

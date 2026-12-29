@@ -181,6 +181,44 @@ def test_the_latest_plan_is_read_back_from_its_json(engine, tmp_path):
     assert _client(engine, tmp_path).get("/api/plan").json()["plan"] == {"strategy": "core"}
 
 
+def test_the_portfolio_is_read_on_request_and_served_from_its_file(engine, tmp_path):
+    asked = []
+
+    def runner(path):
+        asked.append(path)
+        return {"accounts": []}
+
+    client = _client(engine, tmp_path, portfolio_runner=runner)
+    assert client.get("/api/portfolio").json() == {"portfolio": None}
+    assert asked == []  # opening the page's data never asks Questrade
+
+    assert client.post("/api/portfolio", json={}).json() == {"portfolio": {"accounts": []}}
+    assert asked == [tmp_path / "reports" / "questrade-portfolio.json"]
+
+    asked[0].parent.mkdir()
+    asked[0].write_text('{"accounts": [1]}')
+    assert client.get("/api/portfolio").json() == {"portfolio": {"accounts": [1]}}
+
+
+def test_a_portfolio_post_is_guarded_and_says_why_it_failed(engine, tmp_path):
+    def refuse(path):
+        raise PlanError("QUESTRADE_TOKEN is not set")
+
+    client = _client(engine, tmp_path, portfolio_runner=refuse)
+    plain = client.post("/api/portfolio", content="{}", headers={"content-type": "text/plain"})
+    assert plain.status_code == 415
+    failed = client.post("/api/portfolio", json={})
+    assert (failed.status_code, failed.json()["detail"]) == (400, "QUESTRADE_TOKEN is not set")
+
+
+def test_run_portfolio_hands_the_path_to_the_reader(monkeypatch, tmp_path):
+    from ibkr_trader.advisory import portfolio
+    from ibkr_trader.web import app as web_app
+
+    monkeypatch.setattr(portfolio, "refresh_portfolio", lambda path: {"path": str(path)})
+    assert web_app.run_portfolio(tmp_path) == {"path": str(tmp_path)}
+
+
 def test_run_plan_writes_the_csv_and_json_and_returns_the_json(monkeypatch, tmp_path):
     from ibkr_trader.advisory import service
     from ibkr_trader.web import app as web_app
@@ -194,10 +232,12 @@ def test_run_plan_writes_the_csv_and_json_and_returns_the_json(monkeypatch, tmp_
     monkeypatch.setattr(service, "make_plan", fake_make_plan)
     csv_path = tmp_path / "reports" / "questrade-plan.csv"
 
-    payload = web_app.run_plan(PlanRequest(strategy="core", max_position=0.3), csv_path)
+    request = PlanRequest(strategy="core", max_position=0.3, fx_hassle=0.05)
+    payload = web_app.run_plan(request, csv_path)
 
     assert payload["strategy"] == "core" and payload["notes"] == ["stale"]
     assert seen["config"].max_position_pct == 0.3
+    assert seen["config"].fx_hassle_pct == 0.05
     assert csv_path.is_file()
     assert csv_path.with_suffix(".json").is_file()
 
