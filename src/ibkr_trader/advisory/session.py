@@ -9,8 +9,8 @@ token a login gives, which works anywhere for half an hour.
 - The host keeps the last session in ``SESSION_FILE`` and hands it out again until
   ``MIN_LEFT_SECONDS`` before it expires, behind a lock, so two PCs asking at once cannot
   both spend the token.
-- A token expires after 7 days unused. ``checks/questrade-every-pc.toml`` is measured on
-  the host every half hour and asks for a session each time, which renews it.
+- A token expires after 7 days unused. ``scripts/health.py`` asks for a session on the host
+  every half hour, which renews it.
 - A token pasted into any PC's ``.env`` is sent along with the request. The host uses it
   only when its own login fails, and the PC that sent it then clears its spent copy.
 - With the host out of reach, a PC that has a token of its own logs in with that.
@@ -23,6 +23,7 @@ import json
 import os
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator
@@ -125,18 +126,26 @@ def answer(offered: str) -> str:
 
 
 def _ssh(argv: list[str], stdin: str) -> tuple[int, str, str]:
-    done = subprocess.run(
-        argv,
-        input=stdin,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=ASK_TIMEOUT_SECONDS,
-        check=False,
-        creationflags=NO_WINDOW,
-    )
-    return done.returncode, done.stdout, done.stderr
+    """Run ``argv`` with its output in unnamed temporary files, gone once closed.
+
+    Never pipes: Windows' own ssh, started from inside an SSH login, never returns when its
+    output is a pipe (2026-12-28), and ``checks/questrade_every_pc.py`` starts it that way.
+    """
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        done = subprocess.run(
+            argv,
+            input=stdin.encode(),
+            stdout=out,
+            stderr=err,
+            timeout=ASK_TIMEOUT_SECONDS,
+            check=False,
+            creationflags=NO_WINDOW,
+        )
+        said = []
+        for stream in (out, err):
+            stream.seek(0)
+            said.append(stream.read().decode("utf-8", errors="replace"))
+    return done.returncode, said[0], said[1]
 
 
 def _parse(line: str) -> tuple[Session, bool]:

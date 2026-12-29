@@ -9,6 +9,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -23,21 +24,23 @@ NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def run(argv: list[str]) -> tuple[int, str]:
-    try:
-        done = subprocess.run(  # noqa: S603 - fixed arguments
-            argv,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=TIMEOUT,
-            check=False,
-            creationflags=NO_WINDOW,
-        )
-    except subprocess.TimeoutExpired:
-        return 1, f"error: no answer in {TIMEOUT} seconds"
-    return done.returncode, f"{done.stdout}\n{done.stderr}"
+    """Its output goes to a file, never a pipe: a child that outlives the time limit would
+    hold a pipe open, and Windows' ssh hangs on one inside an SSH login."""
+    with tempfile.TemporaryFile() as out:
+        try:
+            done = subprocess.run(  # noqa: S603 - fixed arguments
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                timeout=TIMEOUT,
+                check=False,
+                creationflags=NO_WINDOW,
+            )
+        except subprocess.TimeoutExpired:
+            return 1, f"error: no answer in {TIMEOUT} seconds"
+        out.seek(0)
+        return done.returncode, out.read().decode("utf-8", errors="replace")
 
 
 def judge(code: int, out: str) -> tuple[str, str]:
