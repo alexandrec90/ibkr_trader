@@ -1,0 +1,25 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`).
+#
+# It is also what keeps the login alive: a Questrade token expires after 7 days unused, and
+# this asks for a session every half hour on the PC that holds it. Retire it only with
+# something else in place that does.
+
+request = """
+"I'm using multiple PCs - this laptop (alex-pc) and a desktop (ML5) and I'd like to work on
+ibkr-trader seamlessly between them. [...] I don't want any manual maintenance." Then:
+"Questrade is the main thing I'm interested in. I don't care about the rationale. I just want
+a functional system."
+"""
+symptom = "The Questrade token worked on one PC at a time: alex-pc's .env had it blank and desktop-ml5f3pj's had no such line, so neither could read the accounts, while desktop-b9fc8vp could."
+asked = "2026-12-28"
+# The PC that holds the login. It asks the others over ssh.
+on = "DESKTOP-B9FC8VP"
+run = ['"{python}" "{checkout}\checks\questrade_every_pc.py"']
+
+# PCs whose own `questrade check` listed the real accounts: this one and at least one other.
+[measure.pcs_working]
+min = 2
+
+# PCs that are on, and could not.
+[measure.pcs_failing]
+max = 0

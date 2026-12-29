@@ -184,8 +184,8 @@ export function OrdersPage() {
         <h2>Questrade order recommendations</h2>
         <p className="note">
           Advisory only: nothing is sent to Questrade or any broker. Enter each ticket yourself as a
-          Limit order, Good Till Date. Recommending reads your accounts with the single-use{' '}
-          <code>QUESTRADE_TOKEN</code> in <code>.env</code> and writes its replacement back there.
+          Limit order, Good Till Date. Recommending reads your accounts through the
+          Questrade login all your PCs share.
         </p>
         {latest.error && <p className="error">{latest.error}</p>}
         {latest.data && (

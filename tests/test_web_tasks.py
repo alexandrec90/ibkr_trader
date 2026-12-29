@@ -129,6 +129,7 @@ COMMANDS_NOT_IN_CATALOG = {
     },
     "serve": "long-running; the start-scheduler task runs it in its container",
     "ui": "is this page",
+    "questrade session": "answers another PC over SSH with a credential",
     "archive query": "free-form SQL",
     "archive bars": "run-job archive_bars",
     "archive raw": "run-job archive_raw",

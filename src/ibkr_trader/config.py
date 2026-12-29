@@ -76,6 +76,9 @@ class Settings(PaperTradingSettings):
     # redeems it and rewrites this line of .env with the replacement, so it must live in
     # .env, not only in the shell environment. Read-only access; nothing places orders.
     questrade_token: str = ""
+    # The PC that holds the one token and logs in for every other (advisory/session.py): the
+    # one that is always on. Blank: this PC uses the token in its own .env.
+    questrade_host: str = "desktop-b9fc8vp"
     # `ibkr-trader ui` (web/app.py) listens on 127.0.0.1 only, on this port. 8001 is the
     # `app` base (8000) plus this checkout's slot (1) in devkit's ports.toml registry.
     ui_port: int = 8001
