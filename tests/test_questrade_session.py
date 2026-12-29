@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import sys
 import threading
 import time
 
@@ -207,6 +208,24 @@ def test_a_server_that_is_not_questrades_is_refused(server):
     line = json.dumps({"session": said, "spent": False})
     with pytest.raises(qt.QuestradeError, match="not Questrade"):
         session.ask_host(HOST, "", lambda argv, stdin: (0, line, ""))
+
+
+def test_ssh_is_given_files_and_never_pipes_for_its_output(monkeypatch):
+    """Windows' ssh, started inside an SSH login, never returned with a pipe there."""
+    real, seen = session.subprocess.run, []
+
+    def run(argv, **kwargs):
+        seen.append(kwargs)
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(session.subprocess, "run", run)
+    code = "import sys; print(sys.stdin.read().strip()); print('why', file=sys.stderr); exit(4)"
+
+    exit_code, out, err = session._ssh([sys.executable, "-c", code], "offered\n")
+
+    assert (exit_code, out.strip(), err.strip()) == (4, "offered", "why")
+    assert "capture_output" not in seen[0]
+    assert session.subprocess.PIPE not in (seen[0]["stdout"], seen[0]["stderr"])
 
 
 # --- the seams -----------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 
 import importlib.util
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -61,6 +62,13 @@ def test_run_reports_a_pc_that_never_answers(monkeypatch):
 
     monkeypatch.setattr(check.subprocess, "run", hang)
     assert check.judge(*check.run(["x"]))[0] == "failing"
+
+
+def test_run_reads_both_streams_of_a_real_command():
+    code, out = check.run(
+        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); exit(3)"]
+    )
+    assert code == 3 and "out" in out and "err" in out
 
 
 def test_the_check_bounds_what_the_script_prints():

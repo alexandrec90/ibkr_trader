@@ -1,8 +1,5 @@
 # An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`).
-#
-# It is also what keeps the login alive: a Questrade token expires after 7 days unused, and
-# this asks for a session every half hour on the PC that holds it. Retire it only with
-# something else in place that does.
+# What keeps the login alive between uses is `scripts/health.py`, not this.
 
 request = """
 "I'm using multiple PCs - this laptop (alex-pc) and a desktop (ML5) and I'd like to work on
