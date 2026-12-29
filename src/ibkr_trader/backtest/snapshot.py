@@ -361,9 +361,7 @@ def _snapshot_return(
         instrument = session.get(Instrument, iid)
         if instrument is None:
             return None
-        series = load_instrument_series(
-            session, instrument, snapshot.ts, _midnight(horizon_end)
-        )
+        series = load_instrument_series(session, instrument, snapshot.ts, _midnight(horizon_end))
         if series is None:
             return None
         realized = _return_over_horizon(series, fx, snapshot.ts.date(), horizon_end)

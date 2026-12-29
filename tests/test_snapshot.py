@@ -312,7 +312,10 @@ def test_two_companies_sharing_a_ticker_are_both_candidates(session: Session):
         ),
     )
 
-    assert {iid: s.closes[-1] for iid, s in inputs.universe.items()} == {att.id: 30.0, telus.id: 20.0}
+    assert {iid: s.closes[-1] for iid, s in inputs.universe.items()} == {
+        att.id: 30.0,
+        telus.id: 20.0,
+    }
 
 
 def test_decision_inputs_refuse_an_empty_database(session: Session):

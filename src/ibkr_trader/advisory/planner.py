@@ -290,9 +290,7 @@ def ranking_weight(state: AccountState, target: Target, config: PlanConfig) -> f
     return target.weight * (1 - config.conversion_drag)
 
 
-def _funding_order(
-    state: AccountState, targets: list[Target], config: PlanConfig
-) -> list[Target]:
+def _funding_order(state: AccountState, targets: list[Target], config: PlanConfig) -> list[Target]:
     """Incumbents first, then heaviest once a needed conversion is charged; ties go to the
     account's preferred currency."""
     owned = state.owned()
@@ -602,9 +600,7 @@ def _standing_entries(
         if not target.broad_etf:
             weight = min(weight, config.max_position_pct)
         cash = plan.cash_left.get(target.currency, 0.0)
-        ticket = _standing_ticket(
-            run, "Buy", target, 1, f"standing entry toward {weight:.0%}"
-        )
+        ticket = _standing_ticket(run, "Buy", target, 1, f"standing entry toward {weight:.0%}")
         quantity = math.floor(min(cash, _desired(state, target, weight)) / ticket.limit_price)
         ticket = replace(ticket, quantity=quantity)
         if run.big_enough(ticket.notional, target.currency):
@@ -613,9 +609,7 @@ def _standing_entries(
             room -= 1
 
 
-def _conversion_note(
-    run: _Run, picked: list[tuple[Target, float]], unfunded: list[Target]
-) -> str:
+def _conversion_note(run: _Run, picked: list[tuple[Target, float]], unfunded: list[Target]) -> str:
     """One line for every name that would take a conversion, however many there are."""
     state, config = run.state, run.config
     trip = f"{config.conversion_round_trip:.1%} there and back"

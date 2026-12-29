@@ -183,9 +183,7 @@ def test_make_plan_prices_holdings_by_their_own_volatility_and_reviews_open_orde
     env, fake_questrade, fake_db, monkeypatch
 ):
     order = OpenOrder("NVDA", "Buy", 1, "USD", 100.0)
-    state = replace(
-        STATE, holdings=(Holding("RY.TO", "CAD", 10, 150.0),), open_orders=(order,)
-    )
+    state = replace(STATE, holdings=(Holding("RY.TO", "CAD", 10, 150.0),), open_orders=(order,))
     monkeypatch.setattr(sync, "account_states", lambda client: [state])
     monkeypatch.setattr(
         targets, "holding_volatility", lambda s, names, today: dict.fromkeys(names, 0.03)

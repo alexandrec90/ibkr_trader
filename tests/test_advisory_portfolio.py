@@ -32,7 +32,11 @@ def _line(day: str, kind: str, amount: float, description: str = "", currency: s
 LINES = [
     _line("2022-12-29", "Deposits", 4_000.0, currency="CAD"),
     # A line a year, so the walk back does not take the gap for the account's beginning.
-    *(_line(f"{year}-{month}-15", "Dividends", 1.0) for year in (2023, 2024) for month in ("06", "12")),
+    *(
+        _line(f"{year}-{month}-15", "Dividends", 1.0)
+        for year in (2023, 2024)
+        for month in ("06", "12")
+    ),
     _line("2025-06-15", "Dividends", 1.0),
     _line("2026-11-10", "Dividends", 100.0),
     _line("2026-11-12", "Other", 10.0, "Securities lending int payment as of November"),
@@ -168,7 +172,9 @@ def test_old_statements_are_read_once():
 
     # A month on, only the month that left the income table is added to the sums.
     asked.clear()
-    portfolio.build_portfolio(_client(asked), [], now=NOW.replace(year=2027, month=1), statements=kept)
+    portfolio.build_portfolio(
+        _client(asked), [], now=NOW.replace(year=2027, month=1), statements=kept
+    )
     assert min(asked) == "2025-12-01" and kept["TFSA ...282"].through == "2025-12-31"
 
 

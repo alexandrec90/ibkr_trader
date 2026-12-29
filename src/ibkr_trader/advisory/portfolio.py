@@ -71,9 +71,7 @@ def months_back(day: date, count: int) -> date:
     return date(index // 12, index % 12 + 1, 1)
 
 
-def income_summary(
-    lines: Iterable[tuple[str, str, float]], today: date
-) -> dict[str, Any]:
+def income_summary(lines: Iterable[tuple[str, str, float]], today: date) -> dict[str, Any]:
     """Monthly income from ``(day, kind, CAD amount)`` lines; a month with none reads zero.
 
     The average leaves the current month out: it is not over."""

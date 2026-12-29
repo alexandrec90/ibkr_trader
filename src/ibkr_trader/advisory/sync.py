@@ -114,9 +114,7 @@ def account_state(
     )
 
 
-def with_volatility(
-    state: AccountState, volatility: dict[tuple[str, str], float]
-) -> AccountState:
+def with_volatility(state: AccountState, volatility: dict[tuple[str, str], float]) -> AccountState:
     """``state`` with each holding's daily volatility, keyed ``(symbol, currency)``."""
     holdings = tuple(
         replace(h, daily_vol=volatility.get((h.symbol, h.currency))) for h in state.holdings
