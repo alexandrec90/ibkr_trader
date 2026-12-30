@@ -65,6 +65,7 @@ function_lines::src/ibkr_trader/backtest/engine.py::_run_with_session = 84
 function_lines::src/ibkr_trader/backtest/engine.py::simulate = 114
 function_lines::src/ibkr_trader/signals/train.py::select_lgbm_params_optuna = 109
 function_lines::src/ibkr_trader/signals/train.py::train_on_dataset = 124
+function_params::src/ibkr_trader/advisory/commands.py::questrade_plan = 7
 function_params::src/ibkr_trader/backtest/compare.py::compare_runs = 7
 function_params::src/ibkr_trader/backtest/engine.py::_execute = 9
 function_params::src/ibkr_trader/backtest/engine.py::_run_with_session = 10
@@ -116,3 +117,6 @@ todos::src/ibkr_trader/signals/predictor.py = 1
 #   dependency::frontend/package.json::vitest -> 1
 #   dependency::pyproject.toml::fastapi -> 1
 #   dependency::pyproject.toml::uvicorn -> 1
+
+# 2026-12-30  recorded: questrade plan's seventh parameter is its seventh command-line option (--fx-hassle): typer reads one function parameter per option, so an options object cannot carry them, and the body already hands them on as one PlanConfig
+#   function_params::src/ibkr_trader/advisory/commands.py::questrade_plan -> 7

@@ -158,6 +158,33 @@ def test_total_growth_is_worth_less_everything_put_in():
     assert totals["growth_checked"] is False  # these lines do not add up to the cash
 
 
+def test_total_growth_of_no_accounts_is_zero_with_no_rate():
+    totals = portfolio.total_growth([], date(2026, 12, 29))
+    assert totals["growth_cad"] == 0 and totals["growth_since"] is None
+    assert totals["growth_pct"] is None and totals["growth_monthly_cad"] is None
+
+
+def test_read_account_keeps_the_older_lines_apart_from_the_recent_ones():
+    account = portfolio.read_account(_client(), qt.QtAccount("12345282", "TFSA"), NOW)
+    assert account.row["account"] == "TFSA ...282" and account.row["kind"] == "tfsa"
+    assert account.kept.through == "2025-11-30" and account.kept.funding == {"CAD": 4_000.0}
+    assert account.statements.through == "2026-12-29"
+    assert account.statements.funding == {"CAD": 5_000.0}
+    assert min(line.day for line in account.activities) == "2026-11-10"
+
+
+def test_older_statements_reads_only_what_is_not_kept():
+    asked: list[str] = []
+    client, last = _client(asked), date(2026, 11, 30)
+    kept = portfolio.Statements("2026-11-30", cash={"USD": 7.0})
+    assert portfolio.older_statements(client, "12345282", kept, last) is kept and asked == []
+
+    behind = portfolio.Statements("2026-10-31", cash={"USD": 7.0})
+    summed = portfolio.older_statements(client, "12345282", behind, last)
+    assert min(asked) == "2026-11-01"
+    assert summed.through == "2026-11-30" and summed.cash == {"USD": 117.0}
+
+
 def test_old_statements_are_read_once():
     asked: list[str] = []
     kept: dict[str, portfolio.Statements] = {}

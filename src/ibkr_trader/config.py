@@ -41,7 +41,50 @@ class PaperTradingSettings(BaseSettings):
     trading_halt_file: str = "logs/TRADING_HALT"
 
 
-class Settings(PaperTradingSettings):
+class ArchiveSettings(BaseSettings):
+    """Where cold data goes and when (docs/operations/remote-archive.md).
+
+    A base of ``Settings``, so every field is read the same way (``ARCHIVE_BACKEND`` …).
+    """
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # Cold-data archive: intraday bars + scored raw payloads are
+    # offloaded as Parquet to object storage to keep the local DB small. "s3" covers any
+    # S3-compatible service (Cloudflare R2, Backblaze B2, MinIO); "local" is a plain directory.
+    #
+    # These defaults stay "none"/"archive" while .env.example ships local + the sibling lake's
+    # pooled tree: the relative path only resolves next to a data-lake checkout, and CI, the
+    # container image and a fresh clone have none. An install opts in through .env, where the
+    # path can be checked; a default that silently wrote to a wrong relative directory could
+    # not be. See docs/operations/remote-archive.md for the local-vs-R2 trade.
+    archive_backend: Literal["none", "local", "s3"] = "none"
+    archive_local_dir: str = "archive"
+    archive_s3_bucket: str = ""
+    archive_s3_endpoint_url: str = ""  # e.g. https://<account-id>.r2.cloudflarestorage.com
+    archive_s3_region: str = "auto"  # R2 uses the literal region "auto"
+    archive_s3_access_key_id: str = ""
+    archive_s3_secret_access_key: str = ""
+    archive_s3_prefix: str = ""  # optional key prefix inside the bucket
+    # Offload cadence and windows for the `serve` archive jobs. Both jobs no-op unless
+    # archive_backend is configured, so these are inert on a default install.
+    #
+    # archive_bars_older_than_days is the hot/cold boundary: intraday bars older than it leave
+    # Postgres for the archive. It bounds the *database*; it only bounds the disk when the
+    # backend is remote, since a local archive keeps the bytes on the same drive. 90 rather
+    # than a year because intraday history is exactly the bulk nothing in the hot path reads —
+    # the trainer and backtester use daily bars, which are never archived. Restore before
+    # training an intraday model (`archive restore-bars`).
+    archive_bars_older_than_days: int = 90
+    archive_bars_hours: int = 24
+    # Grace on fetched_at before a *scored* payload's raw blob is offloaded. Unlike pruning
+    # this is reversible (`archive restore-raw`), so the grace only needs to cover reprocessing
+    # you would notice quickly.
+    archive_raw_min_age_days: int = 30
+    archive_raw_hours: int = 24
+
+
+class Settings(PaperTradingSettings, ArchiveSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     environment: Literal["dev", "paper", "live"] = "paper"
@@ -244,40 +287,6 @@ class Settings(PaperTradingSettings):
     fx_conversion_bps: float = 20.0  # CAD<->USD conversion spread when shifting currency mix
     benchmark_symbol: str = "XEQT"  # buy-and-hold comparison
     ml_lt_model_dir: str = "models/ml_lt"  # trained ml_lt artifacts (<vN>/ dirs + latest marker)
-
-    # Cold-data archive (docs/operations/remote-archive.md): intraday bars + scored raw payloads are
-    # offloaded as Parquet to object storage to keep the local DB small. "s3" covers any
-    # S3-compatible service (Cloudflare R2, Backblaze B2, MinIO); "local" is a plain directory.
-    #
-    # These defaults stay "none"/"archive" while .env.example ships local + the sibling lake's
-    # pooled tree: the relative path only resolves next to a data-lake checkout, and CI, the
-    # container image and a fresh clone have none. An install opts in through .env, where the
-    # path can be checked; a default that silently wrote to a wrong relative directory could
-    # not be. See docs/operations/remote-archive.md for the local-vs-R2 trade.
-    archive_backend: Literal["none", "local", "s3"] = "none"
-    archive_local_dir: str = "archive"
-    archive_s3_bucket: str = ""
-    archive_s3_endpoint_url: str = ""  # e.g. https://<account-id>.r2.cloudflarestorage.com
-    archive_s3_region: str = "auto"  # R2 uses the literal region "auto"
-    archive_s3_access_key_id: str = ""
-    archive_s3_secret_access_key: str = ""
-    archive_s3_prefix: str = ""  # optional key prefix inside the bucket
-    # Offload cadence and windows for the `serve` archive jobs. Both jobs no-op unless
-    # archive_backend is configured, so these are inert on a default install.
-    #
-    # archive_bars_older_than_days is the hot/cold boundary: intraday bars older than it leave
-    # Postgres for the archive. It bounds the *database*; it only bounds the disk when the
-    # backend is remote, since a local archive keeps the bytes on the same drive. 90 rather
-    # than a year because intraday history is exactly the bulk nothing in the hot path reads —
-    # the trainer and backtester use daily bars, which are never archived. Restore before
-    # training an intraday model (`archive restore-bars`).
-    archive_bars_older_than_days: int = 90
-    archive_bars_hours: int = 24
-    # Grace on fetched_at before a *scored* payload's raw blob is offloaded. Unlike pruning
-    # this is reversible (`archive restore-raw`), so the grace only needs to cover reprocessing
-    # you would notice quickly.
-    archive_raw_min_age_days: int = 30
-    archive_raw_hours: int = 24
 
     def configured_live_accounts(self) -> dict[AccountType, str]:
         """Return non-empty funded-account references keyed by the strategy account type.

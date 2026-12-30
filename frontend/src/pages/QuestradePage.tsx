@@ -17,7 +17,7 @@ import {
   Totals,
 } from '../components/PortfolioCards.tsx'
 import { cash, money, signedMoney, when } from '../format.ts'
-import { useFetch } from '../useFetch.ts'
+import { type Fetched, useFetch } from '../useFetch.ts'
 
 /** Older than this, the accounts are read again as the page opens. */
 const FRESH_MS = 60 * 60 * 1000
@@ -103,9 +103,66 @@ function AccountCard({
   )
 }
 
+interface LatestPlan {
+  plan: Plan | null
+  strategies: StrategyChoice[]
+}
+
+function PlanSection({
+  latest,
+  plan,
+  noOrdersListed,
+  onPlanned,
+}: {
+  latest: Fetched<LatestPlan>
+  plan: Plan | undefined
+  /** Questrade answered, and names no open order in any account. */
+  noOrdersListed: boolean
+  onPlanned: (plan: Plan) => void
+}) {
+  return (
+    <section className="card">
+      <h2>Order recommendations</h2>
+      <p className="note">
+        Advisory only: nothing is sent to Questrade. Enter each order yourself as a Limit order,
+        Good Till Date.
+      </p>
+      {noOrdersListed && (
+        <p className="note">
+          Questrade lists no open order in any account. If its Orders page shows some, they are not
+          counted here: check before entering a buy twice.
+        </p>
+      )}
+      {latest.error && <p className="error">{latest.error}</p>}
+      {latest.data && (
+        <PlanForm
+          strategies={latest.data.strategies}
+          previous={plan?.strategy}
+          onPlanned={onPlanned}
+        />
+      )}
+      {plan ? (
+        <>
+          <p className="sub">
+            Last plan: {plan.strategy}, from its {plan.snapshot_asof} book, made{' '}
+            {when(plan.generated_at)}. Also in <code>reports/questrade-plan.csv</code>.
+          </p>
+          {plan.notes.map((note) => (
+            <p key={note} className="note">
+              {note}
+            </p>
+          ))}
+        </>
+      ) : (
+        latest.data && <p className="empty">No plan yet. Recommend one above.</p>
+      )}
+    </section>
+  )
+}
+
 export function QuestradePage() {
   const { portfolio, busy, error, refresh } = usePortfolio()
-  const latest = useFetch<{ plan: Plan | null; strategies: StrategyChoice[] }>('/api/plan')
+  const latest = useFetch<LatestPlan>('/api/plan')
   const [freshPlan, setFreshPlan] = useState<Plan>()
   const plan = freshPlan ?? latest.data?.plan ?? undefined
 
@@ -115,7 +172,7 @@ export function QuestradePage() {
       ...(plan?.accounts ?? []).map((a) => a.account),
     ]),
   ]
-  const noOrdersListed = portfolio?.accounts.every((a) => a.open_orders === 0)
+  const noOrdersListed = portfolio?.accounts.every((a) => a.open_orders === 0) ?? false
 
   return (
     <>
@@ -148,42 +205,12 @@ export function QuestradePage() {
           <GrowthCards portfolio={portfolio} />
         </>
       )}
-      <section className="card">
-        <h2>Order recommendations</h2>
-        <p className="note">
-          Advisory only: nothing is sent to Questrade. Enter each order yourself as a Limit order,
-          Good Till Date.
-        </p>
-        {noOrdersListed && (
-          <p className="note">
-            Questrade lists no open order in any account. If its Orders page shows some, they are
-            not counted here: check before entering a buy twice.
-          </p>
-        )}
-        {latest.error && <p className="error">{latest.error}</p>}
-        {latest.data && (
-          <PlanForm
-            strategies={latest.data.strategies}
-            previous={plan?.strategy}
-            onPlanned={setFreshPlan}
-          />
-        )}
-        {plan ? (
-          <>
-            <p className="sub">
-              Last plan: {plan.strategy}, from its {plan.snapshot_asof} book, made{' '}
-              {when(plan.generated_at)}. Also in <code>reports/questrade-plan.csv</code>.
-            </p>
-            {plan.notes.map((note) => (
-              <p key={note} className="note">
-                {note}
-              </p>
-            ))}
-          </>
-        ) : (
-          latest.data && <p className="empty">No plan yet. Recommend one above.</p>
-        )}
-      </section>
+      <PlanSection
+        latest={latest}
+        plan={plan}
+        noOrdersListed={noOrdersListed}
+        onPlanned={setFreshPlan}
+      />
       {names.map((name) => (
         <AccountCard
           key={name}
