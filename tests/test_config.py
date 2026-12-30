@@ -131,6 +131,19 @@ def test_paper_trading_settings_are_part_of_settings_and_read_from_the_environme
     assert settings.environment == "paper"
 
 
+def test_archive_settings_are_part_of_settings_and_read_from_the_environment(monkeypatch):
+    from ibkr_trader.config import ArchiveSettings
+
+    assert Settings(_env_file=None).archive_backend == "none"  # an install opts in
+    monkeypatch.setenv("ARCHIVE_BACKEND", "local")
+    monkeypatch.setenv("ARCHIVE_BARS_OLDER_THAN_DAYS", "30")
+    settings = Settings(_env_file=None)
+
+    assert isinstance(settings, ArchiveSettings)
+    assert settings.archive_backend == "local"
+    assert settings.archive_bars_older_than_days == 30
+
+
 def test_settings_declares_each_field_once():
     """Two branches adding the same field merge cleanly when they add it in different places,
     and Python keeps the last one silently -- comment, default and all."""
@@ -141,11 +154,13 @@ def test_settings_declares_each_field_once():
     from ibkr_trader import config
 
     tree = ast.parse(inspect.getsource(config))
-    # Settings and its base: a field re-declared in the subclass would shadow the base's.
+    # Settings and its bases: a field re-declared in the subclass would shadow the base's.
+    own = {cls.__name__ for cls in Settings.__mro__ if cls.__module__ == config.__name__}
+    assert own == {"Settings", "PaperTradingSettings", "ArchiveSettings"}
     body = [
         node
         for cls in tree.body
-        if isinstance(cls, ast.ClassDef) and cls.name in {"Settings", "PaperTradingSettings"}
+        if isinstance(cls, ast.ClassDef) and cls.name in own
         for node in cls.body
     ]
     names = Counter(

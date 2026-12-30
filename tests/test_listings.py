@@ -149,6 +149,14 @@ def test_find_new_never_reuses_a_dead_companys_ticker(session: Session):
     assert [row.symbol for row in found] == ["T.TO"]
 
 
+def test_known_symbols_are_in_yahoos_spelling_priced_or_not(session: Session):
+    assert listings.known_symbols(session) == set()
+    _usdcad(session, NOW)
+    session.add(Instrument(symbol="RY", exchange="TSX", currency="CAD"))  # no bars at all
+    session.flush()
+    assert listings.known_symbols(session) == {"USDCAD", "RY.TO"}
+
+
 def test_a_stale_exchange_rate_stops_the_run(session: Session):
     _usdcad(session, NOW - timedelta(days=60))
     with pytest.raises(RuntimeError, match="USDCAD"):

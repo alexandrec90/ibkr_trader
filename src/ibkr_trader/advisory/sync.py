@@ -48,6 +48,23 @@ def _currency(symbol: str, meta: dict[int, qt.QtSymbol], symbol_id: int) -> str:
     return "CAD" if symbol.upper().endswith(".TO") else "USD"
 
 
+def _open_buys(
+    working: list[qt.QtOpenOrder], meta: dict[int, qt.QtSymbol]
+) -> tuple[dict[str, float], dict[str, float]]:
+    """What the open buy orders will spend: by symbol, and by currency."""
+    by_symbol: dict[str, float] = defaultdict(float)
+    by_currency: dict[str, float] = defaultdict(float)
+    for order in working:
+        if order.side.startswith("Buy"):
+            # A market or stop order names no limit: the last close stands in for it.
+            known = meta.get(order.symbol_id)
+            price = order.limit_price or (known.prev_close if known else None) or 0.0
+            value = order.open_quantity * price
+            by_symbol[order.symbol] += value
+            by_currency[_currency(order.symbol, meta, order.symbol_id)] += value
+    return dict(by_symbol), dict(by_currency)
+
+
 def account_state(
     client: qt.QuestradeClient, account: qt.QtAccount, *, now: datetime | None = None
 ) -> AccountState:
@@ -57,16 +74,7 @@ def account_state(
     meta = qt.symbols_by_id(
         client, sorted({p.symbol_id for p in held} | {o.symbol_id for o in working})
     )
-    pending_buys: dict[str, float] = defaultdict(float)
-    committed: dict[str, float] = defaultdict(float)
-    for order in working:
-        if order.side.startswith("Buy"):
-            # A market or stop order names no limit: the last close stands in for it.
-            known = meta.get(order.symbol_id)
-            price = order.limit_price or (known.prev_close if known else None) or 0.0
-            value = order.open_quantity * price
-            pending_buys[order.symbol] += value
-            committed[_currency(order.symbol, meta, order.symbol_id)] += value
+    pending_buys, committed = _open_buys(working, meta)
     usdcad = usdcad_from(money.combined) or 1.0
     cad = money.combined.get("CAD")
     kind = account_kind(account.type)
@@ -77,7 +85,7 @@ def account_state(
         equity_cad=cad.total_equity if cad else 0.0,
         usdcad=usdcad,
         available={
-            ccy: max(0.0, min(b.cash - committed[ccy], b.buying_power))
+            ccy: max(0.0, min(b.cash - committed.get(ccy, 0.0), b.buying_power))
             for ccy, b in money.per_currency.items()
         },
         holdings=tuple(
@@ -90,7 +98,7 @@ def account_state(
             )
             for p in held
         ),
-        pending_buys=dict(pending_buys),
+        pending_buys=pending_buys,
         pending_sells=frozenset(o.symbol for o in working if o.side.startswith("Sell")),
         open_orders=tuple(
             OpenOrder(
@@ -108,7 +116,7 @@ def account_state(
         reserved={}
         if kind is AccountType.NONREG
         else {
-            ccy: max(0.0, b.cash - committed[ccy] - b.buying_power)
+            ccy: max(0.0, b.cash - committed.get(ccy, 0.0) - b.buying_power)
             for ccy, b in money.per_currency.items()
         },
     )

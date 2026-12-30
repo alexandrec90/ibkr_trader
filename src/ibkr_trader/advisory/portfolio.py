@@ -240,6 +240,17 @@ def total_growth(accounts: list[_Account], today: date) -> dict[str, Any]:
     }
 
 
+def _totals(accounts: list[_Account], today: date) -> dict[str, Any]:
+    rows = [a.row for a in accounts]
+    return {
+        "equity_cad": sum(r["equity_cad"] for r in rows),
+        "cash_cad": sum(r["cash_cad"] for r in rows),
+        "day_change_cad": sum(r["day_change_cad"] or 0.0 for r in rows),
+        "open_pnl_cad": sum(r["open_pnl_cad"] for r in rows),
+        **total_growth(accounts, today),
+    }
+
+
 def build_portfolio(
     client: qt.QuestradeClient,
     history: list[dict[str, Any]],
@@ -258,26 +269,18 @@ def build_portfolio(
             accounts.append(read_account(client, a, now, statements.get(name)))
             statements[name] = accounts[-1].kept
     rows = [a.row for a in accounts]
-    lines = _income_lines(accounts)
-    equity = sum(r["equity_cad"] for r in rows)
     this_day = now.astimezone(qt.NEW_YORK).date()
     today = this_day.isoformat()
-    growth = total_growth(accounts, this_day)
-    point = {"day": today, "equity_cad": equity, "growth_cad": growth["growth_cad"]}
-    income = income_summary(lines, this_day)
+    totals = _totals(accounts, this_day)
+    point = {"day": today, **{key: totals[key] for key in ("equity_cad", "growth_cad")}}
+    income = income_summary(_income_lines(accounts), this_day)
     income["projected_dividends_cad"] = sum(
         p["annual_dividend_cad"] for r in rows for p in r["positions"]
     )
     return {
         "generated_at": now.isoformat(),
         "usdcad": next((a.usdcad for a in accounts if a.usdcad != 1.0), None),
-        "totals": {
-            "equity_cad": equity,
-            "cash_cad": sum(r["cash_cad"] for r in rows),
-            "day_change_cad": sum(r["day_change_cad"] or 0.0 for r in rows),
-            "open_pnl_cad": sum(r["open_pnl_cad"] for r in rows),
-            **growth,
-        },
+        "totals": totals,
         "accounts": rows,
         "income": income,
         "history": [*(p for p in history if p["day"] != today), point],
