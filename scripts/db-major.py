@@ -7,6 +7,7 @@ comments). On the PC that holds the data:
 
     python scripts/db-major.py migrate
     python scripts/db-major.py init      # a PC with no database yet: an empty volume
+    python scripts/db-major.py check     # reads only: exit 1 while a `migrate` is owed here
 
 `migrate`:
 
@@ -27,7 +28,7 @@ touches no compose service, which is how to try it on a copy.
 
 Exit codes: 0 done or nothing to do, 1 failed (and the old version is back), 2 failed and
 the old version could NOT be started again, 3 refused because the paper loop may trade.
-Every run writes `logs/db-major.json`. Standard library only.
+Every run but `check` writes `logs/db-major.json`. Standard library only.
 """
 
 from __future__ import annotations
@@ -673,7 +674,7 @@ def build_plan(args: argparse.Namespace, docker: Docker) -> Plan:
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("command", choices=("migrate", "init"))
+    parser.add_argument("command", choices=("migrate", "init", "check"))
     parser.add_argument("--backup-dir", type=Path, default=Path.home() / "ibkr_trader-backups")
     parser.add_argument("--old-volume", default=OLD_VOLUME)
     parser.add_argument("--new-volume", default=NEW_VOLUME)
@@ -682,6 +683,42 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--rehearse", action="store_true", help="work on copies; touch no compose service"
     )
     return parser.parse_args(argv)
+
+
+def recorded_as_moved(artifact: Path, old_volume: str, new_volume: str) -> bool:
+    """Whether a run here finished moving `old_volume` to `new_volume`, by its own record."""
+    try:
+        said = json.loads(artifact.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    moved = ("migrated", old_volume, new_volume)
+    return (said.get("state"), said.get("old_volume"), said.get("new_volume")) == moved
+
+
+def check(docker: Docker, old_volume: str, new_volume: str, artifact: Path) -> int:
+    """Whether this PC still holds a database nobody carried over. It needs no login and no
+    download: the new image is only asked for where a new volume, which it made, exists. The
+    record comes first, since a PC long since moved may have Docker stopped."""
+    if recorded_as_moved(artifact, old_volume, new_volume):
+        print(f"db-major check: {old_volume} was carried over to {new_volume} ({artifact})")
+        return OK
+    _, image = images((REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    ready = f"{NEW_MAJOR}/docker/PG_VERSION"
+    try:
+        if not docker.volume_exists(old_volume):
+            print(f"db-major check: no volume {old_volume} here, nothing to carry over")
+            return OK
+        if docker.volume_exists(new_volume) and docker.holds(new_volume, image, ready):
+            print(f"db-major check: {old_volume} was carried over to {new_volume}")
+            return OK
+    except MajorError as exc:
+        print(f"db-major check: FAILED: {exc}")
+        return FAILED
+    print(
+        f"db-major check: FAILED: {old_volume} is here and was never carried over to PostgreSQL "
+        f"{NEW_MAJOR}: `python scripts/db-major.py migrate` does it"
+    )
+    return FAILED
 
 
 def write_artifact(path: Path, payload: Mapping[str, Any]) -> None:
@@ -697,6 +734,8 @@ def main(
 ) -> int:
     args = parse_args(argv)
     docker = Docker(runner)
+    if args.command == "check":
+        return check(docker, args.old_volume, args.new_volume, artifact)
     report: dict[str, Any] = {"state": "failed"}
     code = FAILED
     try:

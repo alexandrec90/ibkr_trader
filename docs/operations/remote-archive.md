@@ -58,6 +58,7 @@ on an empty one, so a PC that was never carried over keeps its old container run
 ```bash
 python scripts/db-major.py migrate   # this PC has a Postgres 16 database
 python scripts/db-major.py init      # this PC has none yet
+python scripts/db-major.py check     # changes nothing: exit 1 while `migrate` is owed here
 ```
 
 `migrate` backs the database up to `~/ibkr_trader-backups` (never the repo: it is the whole

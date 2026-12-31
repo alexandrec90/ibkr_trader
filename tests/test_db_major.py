@@ -355,6 +355,58 @@ def test_a_pc_without_the_old_volume_has_nothing_to_carry(run):
     assert (code, report["state"], docker.volumes) == (0, "no-old-data", {})
 
 
+@pytest.mark.parametrize(
+    ("options", "code", "said"),
+    [
+        ({}, 1, "db-major.py migrate"),
+        ({"volumes": {}, "containers": {}}, 0, "nothing to carry over"),
+        ({"fail": "volume ls"}, 1, "listing the volumes failed"),  # Docker is not running
+    ],
+)
+def test_check_fails_only_where_a_carry_over_is_owed(tmp_path, capsys, options, code, said):
+    docker, artifact = FakeDocker(**options), tmp_path / "db-major.json"
+    assert major.main(["check"], runner=docker, artifact=artifact) == code
+    assert said in capsys.readouterr().out
+    assert not artifact.exists(), "it would replace the migration's own record"
+    assert {call[1] for call in docker.calls} == {"volume"}, "it reads, and pulls no image"
+
+
+def test_check_tells_a_finished_copy_from_one_cut_short(run, tmp_path):
+    docker = FakeDocker()
+    docker.volumes[NEW] = {"label": "filling", "ready": False, "old": False}
+    assert major.main(["check"], runner=docker, artifact=tmp_path / "none.json") == 1
+    assert run(docker)[0] == 0
+    before = len(docker.calls)
+    assert major.main(["check"], runner=docker, artifact=tmp_path / "none.json") == 0
+    assert not any(call[1] in {"stop", "rm", "start"} for call in docker.calls[before:])
+
+
+@pytest.mark.parametrize(
+    ("record", "code"),
+    [
+        ({"state": "migrated", "old_volume": OLD, "new_volume": NEW}, 0),
+        ({"state": "old-version-back", "old_volume": OLD, "new_volume": NEW}, 1),
+        ({"state": "migrated", "old_volume": "copy16", "new_volume": "copy18"}, 1),  # rehearsed
+    ],
+)
+def test_check_trusts_a_finished_moves_record_while_docker_is_stopped(tmp_path, record, code):
+    artifact = tmp_path / "db-major.json"
+    artifact.write_text(json.dumps(record), encoding="utf-8")
+    docker = FakeDocker(fail="volume ls")
+    assert major.main(["check"], runner=docker, artifact=artifact) == code
+    assert json.loads(artifact.read_text(encoding="utf-8")) == record
+
+
+def test_a_missing_or_broken_record_proves_nothing_and_check_asks_docker(tmp_path):
+    artifact = tmp_path / "db-major.json"
+    assert not major.recorded_as_moved(artifact, OLD, NEW)
+    artifact.write_text("{ cut sh", encoding="utf-8")
+    assert not major.recorded_as_moved(artifact, OLD, NEW)
+    fake = FakeDocker()
+    assert major.check(major.Docker(fake), OLD, NEW, artifact) == major.FAILED
+    assert fake.calls
+
+
 def test_an_unfinished_volume_of_its_own_is_redone_and_a_strangers_is_not(run):
     docker = FakeDocker()
     docker.volumes[NEW] = {"label": "filling", "ready": False, "old": False}

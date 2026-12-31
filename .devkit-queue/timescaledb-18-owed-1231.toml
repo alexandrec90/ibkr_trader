@@ -1,0 +1,32 @@
+# Finds a PostgreSQL 16 database left on any PC, above all alex-pc: a travel laptop that has
+# not run the queue since 2026-12-23, so a task meant for it alone goes to another PC after
+# three days. `every-machine` waits for it instead, however long, and costs no session on a PC
+# with nothing owed.
+#
+# FOR THE SESSION SENT WHEN THE COMMAND FAILS. If Docker did not answer, get it running and
+# run the command again. If it says a carry-over is owed on this PC, do it. Never delete or
+# overwrite the volume ibkr_trader_pgdata, and never run compose down with -v. Work in the
+# ibkr_trader checkout the worktrees hang off, clean and fast-forwarded to origin's default
+# branch, with DEVKIT the devkit checkout beside it:
+#
+# 1. python DEVKIT/scripts/collectors.py status. Only if this PC runs ibkr_trader's
+#    collector, stop it: collectors.py stop-here ibkr_trader.
+# 2. python scripts/db-major.py migrate, through DEVKIT/scripts/detached.py: up to an hour.
+#    logs/db-major.json says what happened. Exit 3 means the paper loop may trade now: put
+#    back what step 1 stopped, ship an agent task holding these steps, on = this PC and
+#    when = "outside:07:00-16:30 UTC-05:00 mon-fri", and stop there.
+# 3. Only if step 1 stopped it: collectors.py run-here ibkr_trader, then collectors.py
+#    maintain. After an exit 1, compose cannot start `app` on the old version: docker start
+#    the app and ib-gateway containers instead, fix the cause, and ship it with a copy of
+#    this file under a new name.
+#
+# Then confirm that the database reads and writes, and ship two files in one change:
+# - checks/timescaledb-major-<this PC>.toml, modelled on
+#   checks/timescaledb-major-desktop-ml5f3pj.toml, its floors the "before" record of
+#   logs/db-major.json; bound app_running only if the app runs here. If the PC is often off
+#   or its db container stays stopped, say so in the check's comments.
+# - .devkit-queue/timescaledb-16-clean-up-<this PC>-<date>.toml, a month out, modelled on the
+#   timescaledb-16-clean-up files beside this one (or in git history).
+when = "merged"
+on = "every-machine"
+run = "python scripts/db-major.py check"
