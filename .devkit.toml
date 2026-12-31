@@ -195,6 +195,11 @@ description = "Create this PC's empty database volume, where it has none (docker
 command = ["{python}", "scripts/db-major.py", "init"]
 
 [[scripts.run]]
+name = "db-major-check"
+description = "Say whether this PC still holds a database never carried over to the current PostgreSQL major"
+command = ["{python}", "scripts/db-major.py", "check"]
+
+[[scripts.run]]
 name = "db-major-migrate"
 description = "Carry this PC's database onto the PostgreSQL major docker-compose.yml pins; the old one is kept"
 command = ["{python}", "scripts/db-major.py", "migrate"]
